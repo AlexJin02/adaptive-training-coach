@@ -65,6 +65,7 @@ class RunningSessionType(StrEnum):
     LONG_RUN = "LONG_RUN"
     QUALITY = "QUALITY"
     RACE = "RACE"
+    UNCLASSIFIED = "UNCLASSIFIED"
 
 
 class ClimbingWorkoutType(StrEnum):
@@ -158,22 +159,6 @@ class AdaptationDecision(StrEnum):
     ACCEPTED = "ACCEPTED"
     REJECTED = "REJECTED"
     EDITED = "EDITED"
-
-
-class NoteCategory(StrEnum):
-    RUNNING = "RUNNING"
-    CLIMBING = "CLIMBING"
-    STRENGTH_MOBILITY = "STRENGTH_MOBILITY"
-
-
-class NoteInputType(StrEnum):
-    TEXT = "TEXT"
-    VOICE = "VOICE"
-
-
-class EstimateType(StrEnum):
-    LT1 = "LT1"
-    LT2 = "LT2"
 
 
 class MediaKind(StrEnum):

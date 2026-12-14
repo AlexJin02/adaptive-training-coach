@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.db import Base, build_engine
-from app.enums import Confidence, EstimateType, PlanStatus, SessionPriority, Sport
+from app.enums import PlanStatus, SessionPriority, Sport
 from app.migration_bootstrap import (
     LegacySchemaError,
     _schema_diffs,
@@ -21,7 +21,7 @@ from app.migration_bootstrap import (
 )
 from app.services.core import initialize_defaults
 
-ALEMBIC_HEAD = "f45c8b3a2d10"
+ALEMBIC_HEAD = "d5e7f9a2b4c6"
 
 
 def _new_current_database(path: Path) -> sa.Engine:
@@ -54,9 +54,6 @@ def _make_known_legacy_schema(engine: sa.Engine) -> None:
                     "ck_session_rpe",
                     "rpe IS NULL OR (rpe >= 0 AND rpe <= 10)",
                 )
-            for table in ("running_fitness_estimates", "threshold_estimates"):
-                with operations.batch_alter_table(table, recreate="always") as batch:
-                    batch.drop_column("is_demo")
             with operations.batch_alter_table("planned_sessions", recreate="always") as batch:
                 batch.drop_constraint("ck_plan_target_rpe_min", type_="check")
                 batch.drop_constraint("ck_plan_target_rpe_max", type_="check")
@@ -103,25 +100,7 @@ def _seed_legacy_rows(engine: sa.Engine) -> dict[str, int]:
             notes="preserve this strength session",
             ai_analysis=None,
         )
-        fitness = models.RunningFitnessEstimate(
-            athlete_id=1,
-            estimated_10k_seconds=2550,
-            confidence=Confidence.MODERATE,
-            source_event="Legacy 5K",
-            source_date=date(2026, 8, 1),
-            formula="legacy fixture",
-            evidence="preserve this estimate",
-        )
-        threshold = models.ThresholdEstimate(
-            athlete_id=1,
-            estimate_type=EstimateType.LT1,
-            pace_low_seconds_per_km=330,
-            pace_high_seconds_per_km=345,
-            confidence=Confidence.MODERATE,
-            source="Legacy field test",
-            measured_at=date(2026, 8, 2),
-        )
-        session.add_all([plan, run, strength, fitness, threshold])
+        session.add_all([plan, run, strength])
         session.flush()
         strength_detail = models.StrengthSessionDetail(
             session_id=strength.id,
@@ -143,8 +122,6 @@ def _seed_legacy_rows(engine: sa.Engine) -> dict[str, int]:
             "plan": plan.id,
             "run": run.id,
             "strength": strength.id,
-            "fitness": fitness.id,
-            "threshold": threshold.id,
             "strength_set": strength_set.id,
         }
 
@@ -192,8 +169,6 @@ def test_known_legacy_schema_upgrades_without_losing_rows(tmp_path: Path) -> Non
     assert _current_revision(engine) == ALEMBIC_HEAD
     schema = inspect(engine)
     assert "ai_analysis" in {column["name"] for column in schema.get_columns("completed_sessions")}
-    for table in ("running_fitness_estimates", "threshold_estimates"):
-        assert "is_demo" in {column["name"] for column in schema.get_columns(table)}
     assert {
         "ck_plan_target_rpe_min",
         "ck_plan_target_rpe_max",
@@ -230,14 +205,6 @@ def test_known_legacy_schema_upgrades_without_losing_rows(tmp_path: Path) -> Non
             ).scalar_one()
             == "Deadlift"
         )
-        assert connection.exec_driver_sql(
-            "SELECT evidence, is_demo FROM running_fitness_estimates WHERE id = ?",
-            (ids["fitness"],),
-        ).one() == ("preserve this estimate", 0)
-        assert connection.exec_driver_sql(
-            "SELECT source, is_demo FROM threshold_estimates WHERE id = ?",
-            (ids["threshold"],),
-        ).one() == ("Legacy field test", 0)
     with sqlite3.connect(backup) as connection:
         assert connection.execute(
             "SELECT notes FROM completed_sessions WHERE id = ?", (ids["run"],)

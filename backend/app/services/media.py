@@ -9,7 +9,7 @@ from app.ai import (
     AIUnavailableError,
     extract_workout_from_image,
     transcribe_running_feedback,
-    transcribe_training_note,
+    transcribe_workout_audio,
 )
 from app.config import get_settings
 
@@ -21,49 +21,32 @@ def transcribe_audio(
     original_filename: str | None,
     content_type: str | None,
     retain_raw: bool,
-    purpose: str = "TRAINING_NOTE",
+    purpose: str = "WORKOUT",
 ) -> str:
     settings = get_settings()
     retain_setting = db.get(models.AppSetting, "retain_audio")
     retain = retain_raw or (
         bool(retain_setting.value) if retain_setting else settings.retain_raw_audio
     )
-    media = models.MediaImport(
-        kind="AUDIO",
-        status="UPLOADED",
-        original_filename=original_filename,
-        retain_raw=retain,
+    transcriber = (
+        transcribe_running_feedback if purpose == "RUNNING_FEEDBACK" else transcribe_workout_audio
     )
-    db.add(media)
-    db.commit()
-    db.refresh(media)
-    try:
-        transcriber = (
-            transcribe_running_feedback
-            if purpose == "RUNNING_FEEDBACK"
-            else transcribe_training_note
+    transcript = transcriber(raw, original_filename or "workout.webm", content_type or "audio/webm")
+    # Only explicit raw-audio retention needs a record. Text belongs to the confirmed workout.
+    if retain:
+        media = models.MediaImport(
+            kind="AUDIO", status="EXTRACTED", original_filename=original_filename, retain_raw=True
         )
-        transcript = transcriber(
-            raw,
-            original_filename or "training-note.webm",
-            content_type or "audio/webm",
+        db.add(media)
+        db.flush()
+        path = (
+            settings.media_dir
+            / f"audio-{media.id}-{Path(original_filename or 'workout.webm').name}"
         )
-        if retain:
-            path = (
-                settings.media_dir
-                / f"audio-{media.id}-{Path(original_filename or 'note.webm').name}"
-            )
-            path.write_bytes(raw)
-            media.local_path = str(path)
-        media.status = "EXTRACTED"
-        media.extraction = {"transcript": transcript, "purpose": purpose}
+        path.write_bytes(raw)
+        media.local_path = str(path)
         db.commit()
-        return transcript
-    except AIUnavailableError as exc:
-        media.status = "FAILED"
-        media.error = str(exc)
-        db.commit()
-        raise
+    return transcript
 
 
 def extract_image(
@@ -99,7 +82,6 @@ def extract_image(
             path.write_bytes(raw)
             media.local_path = str(path)
             media.retain_raw = True
-        media.extraction = payload
         media.status = "EXTRACTED"
         db.commit()
         return payload

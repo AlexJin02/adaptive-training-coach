@@ -17,7 +17,7 @@ BACKEND_ALEMBIC := $(BACKEND_VENV)/bin/alembic
 BACKEND_PYTEST := $(BACKEND_VENV)/bin/pytest
 BACKEND_RUFF := $(BACKEND_VENV)/bin/ruff
 
-.PHONY: help install check-deps migrate migration-test dev remote-build remote-server test \
+.PHONY: help install check-deps migrate migration-test dev remote-build remote-server app-start app-status test \
 	backend-test frontend-test typecheck backend-lint frontend-lint lint build clean
 
 help:
@@ -25,6 +25,8 @@ help:
 	@echo "  make install        Create the backend venv and install locked frontend deps"
 	@echo "  make dev            Migrate and run FastAPI + Vite"
 	@echo "  make remote-server  Build one-origin HTML and serve it locally for a private HTTPS tunnel"
+	@echo "  make app-start      Build and start the app in the background, independent of this terminal"
+	@echo "  make app-status     Check whether the local app is available"
 	@echo "  make test           Run tests, typecheck, lint, build, and migration smoke test"
 	@echo "  make migrate        Apply Alembic migrations to the configured local database"
 	@echo "  make clean          Remove generated caches and frontend build output only"
@@ -57,6 +59,16 @@ remote-build: check-deps
 
 remote-server: migrate remote-build
 	@cd "$(BACKEND_DIR)" && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+app-start: migrate remote-build
+	@if [ -L "$(HOME)/Library/Application Support/Adaptive Training Coach/current" ]; then \
+		bash scripts/macos/start-app.sh; \
+	else \
+		cd "$(BACKEND_DIR)" && .venv/bin/python -m app.background_server; \
+	fi
+
+app-status:
+	@cd "$(BACKEND_DIR)" && .venv/bin/python -m app.background_server --status
 
 backend-test: check-deps
 	@cd "$(BACKEND_DIR)" && .venv/bin/pytest

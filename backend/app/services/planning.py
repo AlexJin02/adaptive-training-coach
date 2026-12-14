@@ -349,25 +349,6 @@ def build_monthly_planning_context(db: Session, month_start: date) -> dict[str, 
         )
     )
     trends = reporting.recent_four_week_trends(db, month_end)
-    estimates = list(
-        db.scalars(
-            select(models.RunningFitnessEstimate)
-            .where(
-                models.RunningFitnessEstimate.created_at
-                <= datetime.combine(month_end, datetime.max.time())
-            )
-            .order_by(models.RunningFitnessEstimate.created_at.desc())
-            .limit(4)
-        )
-    )
-    tb2 = list(
-        db.scalars(
-            select(models.TB2Benchmark)
-            .where(models.TB2Benchmark.benchmark_date <= month_end)
-            .order_by(models.TB2Benchmark.benchmark_date.desc())
-            .limit(4)
-        )
-    )
     return {
         "long_term_goals": goals,
         "long_term_summary": long_term,
@@ -380,19 +361,6 @@ def build_monthly_planning_context(db: Session, month_start: date) -> dict[str, 
         "previous_monthly_summaries": [item.content for item in previous],
         "recent_weekly_summaries": _monthly_weekly_memories(db, month_start, month_end),
         "running_volume_progression": trends.get("running", {}),
-        "running_performance_progression": {
-            "estimated_10k": [
-                {
-                    "created_at": item.created_at.isoformat(),
-                    "seconds": item.estimated_10k_seconds,
-                    "confidence": item.confidence.value,
-                }
-                for item in reversed(estimates)
-            ]
-        },
-        "climbing_benchmark_progression": {
-            "tb2": [serializers.tb2(item) for item in reversed(tb2)]
-        },
         "readiness_fatigue_trend": {"load": load, "readiness": readiness},
         "known_future_constraints": [serializers.planned_session(item) for item in future],
         "locked_events": [serializers.planned_session(item) for item in future if item.is_locked],

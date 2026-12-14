@@ -8,11 +8,9 @@ import { useTheme } from './ThemeProvider'
 const navigation: { to: string; label: string; short: string; icon: IconName }[] = [
   { to: '/today', label: "Today's Training", short: 'Today', icon: 'today' },
   { to: '/calendar', label: 'Calendar', short: 'Calendar', icon: 'calendar' },
-  { to: '/progress', label: 'Progress', short: 'Progress', icon: 'progress' },
   { to: '/workouts', label: 'Workout Log', short: 'Log', icon: 'workouts' },
-  { to: '/reports', label: 'Training Reports', short: 'Reports', icon: 'review' },
-  { to: '/plans', label: 'Training Plan', short: 'Plan', icon: 'upload' },
-  { to: '/notes', label: 'Training Notes', short: 'Notes', icon: 'notes' },
+  { to: '/records', label: 'Records', short: 'Records', icon: 'target' },
+  { to: '/data', label: 'Data Sources', short: 'Data', icon: 'workouts' },
   { to: '/settings', label: 'Settings', short: 'Settings', icon: 'settings' },
 ]
 

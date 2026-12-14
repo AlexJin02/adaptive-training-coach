@@ -1,171 +1,124 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { weekDates } from '../lib/format'
+import { afterEach, expect, it, vi } from 'vitest'
+import { localIsoDate } from '../lib/format'
+import type { CalendarRange, RunTotals, TrainingTrend } from '../types'
 import { CalendarPage } from './CalendarPage'
-import { CapabilityProvider } from '../app/CapabilityProvider'
-import { capabilitiesOff } from '../test/fixtures'
 
-describe('calendar planning', () => {
-  afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { vi.unstubAllGlobals() })
 
-  it('opens an empty day with the clicked date selected', async () => {
-    installCalendarFetchMock()
-    const user = userEvent.setup()
-    render(<MemoryRouter><CalendarPage /></MemoryRouter>)
+function shift(day: string, days: number): string {
+  const [y = 2000, m = 1, d = 1] = day.split('-').map(Number)
+  const date = new Date(y, m - 1, d + days)
+  return localIsoDate(date)
+}
 
-    const emptyDays = await screen.findAllByRole('button', { name: 'Plan or rest' })
-    await user.click(emptyDays[0]!)
+const totals = (km: number, runs: number, extra: Partial<RunTotals> = {}): RunTotals => ({ start: '', end: '', days: 7, runs, km, seconds: km * 300, elevation_m: km * 4, average_pace_seconds_per_km: runs ? 300 : null, longest_km: runs ? km : null, km_per_week: km, quality_runs: 0, long_runs: 0, ...extra })
 
-    const days = weekDates(new Date())
-    expect(screen.getByLabelText('Date')).toHaveValue(days[0])
-    await user.click(screen.getByRole('button', { name: 'Close' }))
-    await user.click(emptyDays[1]!)
-    expect(screen.getByLabelText('Date')).toHaveValue(days[1])
-  })
-
-  it.each([
-    ['Max Hangs', 'Max Hangs'],
-    ['Weighted Pull-ups', 'Weighted Pull-ups'],
-    ['Deadlift', 'Deadlift'],
-  ])('sends %s as a structured strength demand', async (sessionType, exercise) => {
-    const mock = installCalendarFetchMock()
-    const user = userEvent.setup()
-    render(<MemoryRouter><CalendarPage /></MemoryRouter>)
-
-    const emptyDays = await screen.findAllByRole('button', { name: 'Plan or rest' })
-    await user.click(emptyDays[0]!)
-    expect(screen.getByLabelText(/^Duration/)).toHaveValue('45:00')
-    expect(screen.getByLabelText(/^Duration/)).toHaveAttribute('inputmode', 'text')
-    await user.selectOptions(screen.getByLabelText('Activity'), 'STRENGTH')
-    await user.selectOptions(screen.getByLabelText('Session type'), sessionType)
-    expect(screen.getByLabelText('Planned exercise 1')).toHaveValue(exercise)
-    await user.click(screen.getByRole('button', { name: 'Add to plan' }))
-
-    await waitFor(() => expect(mock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
-    const post = mock.mock.calls.find(([, init]) => init?.method === 'POST')
-    const payload = JSON.parse(String(post?.[1]?.body)) as Record<string, unknown>
-    expect(payload).toMatchObject({ date: weekDates(new Date())[0], workout_kind: 'STRENGTH', session_type: sessionType })
-    expect(payload.structured_blocks).toEqual([{ exercise }])
-  })
-
-  it('sends a quality running prescription as a structured Main block', async () => {
-    const mock = installCalendarFetchMock()
-    const user = userEvent.setup()
-    render(<MemoryRouter><CalendarPage /></MemoryRouter>)
-
-    const emptyDays = await screen.findAllByRole('button', { name: 'Plan or rest' })
-    await user.click(emptyDays[0]!)
-    await user.selectOptions(screen.getByLabelText('Session type'), 'QUALITY')
-    const prescription = '4 × 8 min @ 4:15/km, HR <= 172, 2 min recovery'
-    await user.type(screen.getByLabelText('Session structure / notes'), prescription)
-    await user.click(screen.getByRole('button', { name: 'Add to plan' }))
-
-    await waitFor(() => expect(mock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
-    const post = mock.mock.calls.find(([, init]) => init?.method === 'POST')
-    const payload = JSON.parse(String(post?.[1]?.body)) as Record<string, unknown>
-    expect(payload).toMatchObject({ workout_kind: 'RUNNING', session_type: 'QUALITY', description: prescription })
-    expect(payload.structured_blocks).toEqual([{ phase: 'Main', description: prescription }])
-  })
-
-  it('shows planned prescription and linked Strava actual evidence together', async () => {
-    const date = weekDates(new Date())[0]!
-    const entry = {
-      id: 'planned-8', date, status: 'COMPLETED',
-      planned: { id: 8, date, workout_kind: 'RUNNING', session_type: 'QUALITY', title: 'Threshold 4 x 8', status: 'COMPLETED', planned_duration_minutes: 60, planned_distance_km: 11, target_rpe: 7, structured_blocks: [{ label: 'Main', raw_text: '4 x 8 min threshold' }] },
-      completed: { id: 50, planned_session_id: 8, date, workout_kind: 'RUNNING', session_type: 'QUALITY', title: 'Threshold 4 x 8', duration_minutes: 51.67, distance_km: 10, rpe: 7, average_pace_seconds_per_km: 300, average_hr: 148, max_hr: 172, splits: [{ lap_index: 1, distance_km: 1, elapsed_time_seconds: 305 }], subjective_feedback_text: '心肺受控，最後兩圈腿有點沉。', subjective_feedback_source: 'VOICE' },
-    }
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [entry] }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
-    const user = userEvent.setup()
-    render(<MemoryRouter><CalendarPage /></MemoryRouter>)
-
-    const title = await screen.findByText('Threshold 4 x 8')
-    await user.click(title.closest('article')!)
-    const detail = within(screen.getByRole('dialog', { name: 'Session Detail' }))
-    expect(detail.getByText('Full prescription')).toBeInTheDocument()
-    expect(detail.getByText('4 x 8 min threshold')).toBeInTheDocument()
-    expect(detail.getByText('Actual result')).toBeInTheDocument()
-    expect(detail.getByText('How this run felt')).toBeInTheDocument()
-    expect(detail.getByText('心肺受控，最後兩圈腿有點沉。')).toBeInTheDocument()
-    expect(detail.getByText('Lap details')).toBeInTheDocument()
-    expect(detail.getByText('1.00 km')).toBeInTheDocument()
-    expect(detail.getByText('5:05 /km')).toBeInTheDocument()
-    expect(detail.queryByText(/lap index:/i)).not.toBeInTheDocument()
-  })
-
-  it('shows completed climbing attempts as a readable table', async () => {
-    const date = weekDates(new Date())[0]!
-    const entry = {
-      id: 'planned-9', date, status: 'COMPLETED',
-      planned: { id: 9, date, workout_kind: 'CLIMBING', session_type: 'BOARD', title: 'TB2 Session', status: 'COMPLETED', planned_duration_minutes: 90, structured_blocks: [] },
-      completed: { id: 51, planned_session_id: 9, date, workout_kind: 'CLIMBING', session_type: 'BOARD', title: 'TB2 Session', duration_minutes: 92, rpe: 8, board_name: 'Tension Board 2', angle: 40, climbing_attempts: [{ problem: 'Blue 7', grade: '7A', attempts: 4, sent: true, send_count: 1, style_tags: ['crimp', 'technical'] }] },
-    }
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [entry] }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
-    const user = userEvent.setup()
-    render(<MemoryRouter><CalendarPage /></MemoryRouter>)
-
-    const title = await screen.findByText('TB2 Session')
-    await user.click(title.closest('article')!)
-    const detail = within(screen.getByRole('dialog', { name: 'Session Detail' }))
-    expect(detail.getByText('Climbing attempts')).toBeInTheDocument()
-    expect(detail.getByText('Blue 7')).toBeInTheDocument()
-    expect(detail.getByText('7A')).toBeInTheDocument()
-    expect(detail.getByText('Sent')).toBeInTheDocument()
-    expect(detail.getByText('crimp, technical')).toBeInTheDocument()
-    expect(detail.queryByText(/problem: Blue 7/i)).not.toBeInTheDocument()
-  })
-
-  it('edits the completed result from Calendar without changing the planned prescription', async () => {
-    const date = weekDates(new Date())[0]!
-    const entry = {
-      id: 'planned-8', date, status: 'COMPLETED',
-      planned: { id: 8, date, workout_kind: 'RUNNING', session_type: 'QUALITY', title: 'Threshold plan', status: 'COMPLETED', planned_duration_minutes: 60, structured_blocks: [{ label: 'Main', raw_text: '4 x 8 min threshold' }] },
-      completed: { id: 50, planned_session_id: 8, date, workout_kind: 'RUNNING', session_type: 'QUALITY', title: 'Threshold result', duration_minutes: 51, distance_km: 10, rpe: 7, splits: [], interval_blocks: [], climbing_attempts: [], strength_sets: [] },
-    }
-    const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      const body = url.includes('/capabilities') ? capabilitiesOff
-        : url.includes('/completed-sessions/50') && init?.method === 'PATCH' ? entry.completed
-          : url.includes('/planned-sessions') ? { items: [entry.planned], total: 1 }
-            : { items: [entry], total: 1 }
-      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+function setup() {
+  const today = localIsoDate()
+  const run = { id: 77, date: today, start_time: '07:15', duration_minutes: 52, session_type: 'EASY', title: 'Morning Run', distance_km: 10.4, average_pace_seconds_per_km: 300, average_hr: 148, elevation_m: 40, rpe: null, garmin: true, laps: 11, strides: 5 }
+  const calendar = (url: URL): CalendarRange => ({ start: url.searchParams.get('start')!, end: url.searchParams.get('end')!, days: { [today]: { km: 10.4, seconds: 3120, runs: [run] } }, totals: totals(10.4, 1), previous: totals(8, 1) })
+  const trend = (range: string): TrainingTrend => {
+    const count = range === '1y' ? 52 : 30
+    const step = range === '1y' ? 7 : 1
+    const series = Array.from({ length: count }, (_, index) => {
+      const end = shift(today, -(count - 1 - index) * step)
+      return { start: shift(end, -(step - 1)), end, km: index % 3 ? 8 : 0, seconds: index % 3 ? 2400 : 0, elevation_m: 20, runs: index % 3 ? 1 : 0, rolling_km: 40, rolling_seconds: 12000, rolling_elevation_m: 100, rolling_runs: 5 }
     })
-    vi.stubGlobal('fetch', mock)
-    const user = userEvent.setup()
-    render(<MemoryRouter><CapabilityProvider><CalendarPage /></CapabilityProvider></MemoryRouter>)
-
-    const title = await screen.findByText('Threshold result')
-    await user.click(title.closest('article')!)
-    await user.click(screen.getByRole('button', { name: 'Edit completed workout' }))
-    expect(screen.getByLabelText('Title')).toHaveValue('Threshold result')
-    await user.clear(screen.getByLabelText(/RPE \(1–10\)/))
-    await user.type(screen.getByLabelText(/RPE \(1–10\)/), '6')
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-
-    await waitFor(() => expect(mock.mock.calls.some(([input, init]) => String(input).includes('/completed-sessions/50') && init?.method === 'PATCH')).toBe(true))
-    const patchCall = mock.mock.calls.find(([input, init]) => String(input).includes('/completed-sessions/50') && init?.method === 'PATCH')
-    expect(JSON.parse(String(patchCall?.[1]?.body))).toMatchObject({ planned_session_id: '8', rpe: 6, title: 'Threshold result' })
-    expect(mock.mock.calls.some(([input, init]) => String(input).includes('/planned-sessions/8') && init?.method === 'PATCH')).toBe(false)
+    return { range: range as TrainingTrend['range'], bucket_days: step, rolling_label: step === 1 ? 'Rolling 7-day total' : 'Rolling 4-week average', series, current: totals(160, 20, { days: count * step }), previous: totals(120, 16) }
+  }
+  const recovery = { start: shift(today, -29), end: today, days: [], summary: { resting_hr: { latest: null, latest_date: null, average: null, min: null, max: null }, hrv_last_night: { latest: null, latest_date: null, average: null, min: null, max: null }, sleep_seconds: { latest: null, latest_date: null, average: null, min: null, max: null }, sleep_score: { latest: null, latest_date: null, average: null, min: null, max: null } } }
+  const zoneList = [
+    { zone: 1, label: 'Recovery / easy', min_bpm: null, max_bpm: 149 },
+    { zone: 2, label: 'Aerobic', min_bpm: 150, max_bpm: 157 },
+    { zone: 3, label: 'Tempo', min_bpm: 158, max_bpm: 166 },
+    { zone: 4, label: 'Sub-threshold', min_bpm: 167, max_bpm: 175 },
+    { zone: 5, label: 'Threshold and above', min_bpm: 176, max_bpm: null },
+  ]
+  const zones = (weeks: number) => ({
+    end: today, weeks, runs: weeks * 4, runs_with_hr: weeks * 4 - 1,
+    settings: { model: 'FRIEL_LTHR_RUN', lactate_threshold_hr: 176, lactate_threshold_source: 'GARMIN_WATCH', max_hr: 197, max_hr_source: 'GARMIN_WATCH', athlete_lactate_threshold_hr: null, athlete_max_hr: null, watch: null, zones: zoneList },
+    buckets: Array.from({ length: weeks }, (_, index) => ({ start: shift(today, -7 * (weeks - index) + 1), end: shift(today, -7 * (weeks - index - 1)), runs: 4, runs_with_hr: index === weeks - 1 ? 3 : 4, zone_seconds: [3600, 7200, 1800, 600, 300] })),
+    total_zone_seconds: [3600 * weeks, 7200 * weeks, 1800 * weeks, 600 * weeks, 300 * weeks],
   })
-
-  it('opens a requested planned session from the Today deep link', async () => {
-    const date = weekDates(new Date())[0]!
-    const entry = {
-      id: 'planned-8', date, status: 'PLANNED', completed: null,
-      planned: { id: 8, date, workout_kind: 'RUNNING', session_type: 'EASY', title: 'Aerobic Run', status: 'PLANNED', planned_duration_minutes: 45, structured_blocks: [] },
-    }
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [entry] }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
-
-    render(<MemoryRouter initialEntries={['/calendar?session_id=8']}><CalendarPage /></MemoryRouter>)
-
-    expect(await screen.findByRole('dialog', { name: 'Session Detail' })).toBeInTheDocument()
-    expect(within(screen.getByRole('dialog', { name: 'Session Detail' })).getByText('Aerobic Run')).toBeInTheDocument()
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://local')
+    const body = url.pathname.endsWith('/review/calendar') ? calendar(url) : url.pathname.endsWith('/review/trend') ? trend(url.searchParams.get('range') ?? '1m') : url.pathname.endsWith('/review/zones') ? zones(Number(url.searchParams.get('weeks'))) : recovery
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
   })
+  vi.stubGlobal('fetch', fetchMock)
+  return { today, fetchMock }
+}
+
+const calls = (fetchMock: ReturnType<typeof vi.fn>, path: string) => fetchMock.mock.calls.map(([input]) => new URL(String(input), 'http://local')).filter((url) => url.pathname.endsWith(path))
+
+it('shows this week as a time grid with an overview against last week', async () => {
+  const { today, fetchMock } = setup()
+  render(<MemoryRouter><CalendarPage /></MemoryRouter>)
+
+  const week = await screen.findByRole('grid', { name: 'Runs this week' })
+  expect(within(week).getByRole('button', { name: /10\.4 km/ })).toHaveTextContent('07:15 · Easy')
+  expect(within(week).getByText('5:00 /km · 5 strides')).toBeInTheDocument()
+  const first = calls(fetchMock, '/review/calendar')[0]!
+  const start = first.searchParams.get('start')!
+  expect(new Date(`${start}T00:00:00`).getDay()).toBe(1)
+  expect(first.searchParams.get('end')).toBe(today) // the current week is requested up to today so the comparison is like-for-like
+  expect(start <= today && today <= shift(start, 6)).toBe(true)
+  expect(screen.getAllByText(/^\+30% vs (same days )?last week$/).length).toBeGreaterThan(0)
+  expect(screen.getByText(/^±0% vs (same days )?last week$/)).toBeInTheDocument()
 })
 
-function installCalendarFetchMock(): ReturnType<typeof vi.fn> {
-  const mock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify(init?.method === 'POST' ? { id: 1 } : { items: [] }), { status: init?.method === 'POST' ? 201 : 200, headers: { 'Content-Type': 'application/json' } }))
-  vi.stubGlobal('fetch', mock)
-  return mock
-}
+it('switches to a month view with weekly totals', async () => {
+  const { today, fetchMock } = setup()
+  const user = userEvent.setup()
+  render(<MemoryRouter><CalendarPage /></MemoryRouter>)
+  await screen.findByRole('grid', { name: 'Runs this week' })
+
+  await user.click(screen.getByRole('tab', { name: 'Month' }))
+  const month = await screen.findByRole('grid', { name: 'Runs this month' })
+  const last = calls(fetchMock, '/review/calendar').at(-1)!
+  expect(last.searchParams.get('start')).toBe(`${today.slice(0, 7)}-01`)
+  expect(within(month).getAllByText('10.4 km').length).toBeGreaterThanOrEqual(2)
+
+  await user.click(screen.getByRole('button', { name: 'Previous month' }))
+  await screen.findByRole('grid', { name: 'Runs this month' })
+  expect(calls(fetchMock, '/review/calendar').at(-1)!.searchParams.get('start')).not.toBe(`${today.slice(0, 7)}-01`)
+})
+
+it('draws a rolling trend and changes window without calendar months', async () => {
+  const { today, fetchMock } = setup()
+  const user = userEvent.setup()
+  render(<MemoryRouter><CalendarPage /></MemoryRouter>)
+
+  expect(await screen.findByRole('img', { name: 'Distance trend' })).toBeInTheDocument()
+  expect(calls(fetchMock, '/review/trend')[0]!.searchParams.get('range')).toBe('1m')
+  expect(calls(fetchMock, '/review/trend')[0]!.searchParams.get('end')).toBe(today)
+  expect(screen.getByText('Last 30 days')).toBeInTheDocument()
+  expect(screen.getByText(/Rolling 7-day total: 40\.0 km/)).toBeInTheDocument()
+
+  await user.click(within(screen.getByRole('tablist', { name: 'Trend range' })).getByRole('tab', { name: '1Y' }))
+  expect(await screen.findByText('Last 12 months')).toBeInTheDocument()
+  expect(calls(fetchMock, '/review/trend').at(-1)!.searchParams.get('range')).toBe('1y')
+  expect((await screen.findAllByText(/Rolling 4-week average/)).length).toBeGreaterThan(0)
+
+  await user.click(screen.getByRole('tab', { name: 'Time' }))
+  expect(await screen.findByRole('img', { name: 'Time trend' })).toBeInTheDocument()
+  expect(screen.getByText('No recovery data yet')).toBeInTheDocument()
+})
+
+it('shows time in heart-rate zones per rolling 7 days from the LTHR zones', async () => {
+  const { fetchMock } = setup()
+  const user = userEvent.setup()
+  render(<MemoryRouter><CalendarPage /></MemoryRouter>)
+
+  expect(await screen.findByRole('img', { name: 'Time in heart-rate zones per 7 days' })).toBeInTheDocument()
+  expect(calls(fetchMock, '/review/zones')[0]!.searchParams.get('weeks')).toBe('12')
+  expect(screen.getByText(/Zones from LTHR/)).toHaveTextContent("Zones from LTHR 176 bpm (your watch's value)")
+  expect(screen.getByText('47 of 48 runs have heart-rate data; the rest need their FIT file (Data Sources).')).toBeInTheDocument()
+  expect(screen.getAllByText('150–157').length).toBeGreaterThan(0)
+  await user.click(within(screen.getByRole('tablist', { name: 'Zone range' })).getByRole('tab', { name: '4W' }))
+  await screen.findByText('15 of 16 runs have heart-rate data; the rest need their FIT file (Data Sources).')
+  expect(calls(fetchMock, '/review/zones').at(-1)!.searchParams.get('weeks')).toBe('4')
+})

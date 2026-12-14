@@ -30,13 +30,10 @@ from app.enums import (
     AdaptationSource,
     ClimbingPhase,
     Confidence,
-    EstimateType,
     FatigueDomain,
     GoalType,
     MediaKind,
     MediaStatus,
-    NoteCategory,
-    NoteInputType,
     PlanStatus,
     ReadinessLabel,
     RunningPhase,
@@ -94,6 +91,9 @@ class AthleteProfile(TimestampMixin, Base):
     outdoor_boulder_goal: Mapped[str] = mapped_column(String(32), default="V10")
     route_long_term_goal: Mapped[str] = mapped_column(String(32), default="7B+–7C")
     home_gym_name: Mapped[str] = mapped_column(String(160), default="Home Gym")
+    # Heart-rate zone anchors set by the athlete; None means "use the watch's FIT value".
+    lactate_threshold_hr: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_hr: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class AthleteStateHistory(Base):
@@ -220,6 +220,9 @@ class CompletedSession(TimestampMixin, Base):
         String(16), default="NONE", nullable=False
     )
     subjective_feedback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Athlete's own answer to "did this run include strides?": NONE, PRESENT, or None (not
+    # confirmed). It overrides FIT stride detection wherever strides are counted or reported.
+    athlete_stride_check: Mapped[str | None] = mapped_column(String(16), nullable=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
 
     running: Mapped[RunningSessionDetail | None] = relationship(
@@ -233,6 +236,9 @@ class CompletedSession(TimestampMixin, Base):
     )
     domain_stresses: Mapped[list[SessionDomainStress]] = relationship(
         back_populates="session", cascade="all, delete-orphan"
+    )
+    garmin_activity: Mapped[GarminActivity | None] = relationship(
+        back_populates="completed_session", passive_deletes=True
     )
 
 
@@ -442,109 +448,6 @@ class ReadinessSnapshot(Base):
     algorithm_version: Mapped[str] = mapped_column(String(32), default="v1")
 
 
-class RunningFitnessEstimate(TimestampMixin, Base):
-    __tablename__ = "running_fitness_estimates"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    athlete_id: Mapped[int] = mapped_column(ForeignKey("athlete_profiles.id"), default=1)
-    estimated_10k_seconds: Mapped[float | None] = mapped_column(Float)
-    confidence: Mapped[Confidence] = mapped_column(enum_column(Confidence))
-    source_event: Mapped[str | None] = mapped_column(String(160))
-    source_date: Mapped[date | None] = mapped_column(Date)
-    formula: Mapped[str | None] = mapped_column(String(200))
-    evidence: Mapped[str] = mapped_column(Text, default="")
-    is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
-
-
-class ThresholdEstimate(TimestampMixin, Base):
-    __tablename__ = "threshold_estimates"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    athlete_id: Mapped[int] = mapped_column(ForeignKey("athlete_profiles.id"), default=1)
-    estimate_type: Mapped[EstimateType] = mapped_column(enum_column(EstimateType))
-    pace_low_seconds_per_km: Mapped[float | None] = mapped_column(Float)
-    pace_high_seconds_per_km: Mapped[float | None] = mapped_column(Float)
-    hr_low: Mapped[int | None] = mapped_column(Integer)
-    hr_high: Mapped[int | None] = mapped_column(Integer)
-    confidence: Mapped[Confidence] = mapped_column(enum_column(Confidence))
-    source: Mapped[str] = mapped_column(String(200))
-    measured_at: Mapped[date] = mapped_column(Date)
-    is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
-
-
-class TB2Benchmark(TimestampMixin, Base):
-    __tablename__ = "tb2_benchmarks"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    athlete_id: Mapped[int] = mapped_column(ForeignKey("athlete_profiles.id"), default=1)
-    benchmark_date: Mapped[date] = mapped_column(Date, index=True)
-    board: Mapped[str] = mapped_column(String(64), default="TB2")
-    angle_degrees: Mapped[int] = mapped_column(Integer)
-    verified_grade: Mapped[str] = mapped_column(String(16))
-    estimated_grade: Mapped[str | None] = mapped_column(String(16))
-    grade_scale: Mapped[str] = mapped_column(String(32), default="Fontainebleau")
-    notes: Mapped[str] = mapped_column(Text, default="")
-    is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
-
-
-class GymSet(TimestampMixin, Base):
-    __tablename__ = "gym_sets"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    athlete_id: Mapped[int] = mapped_column(ForeignKey("athlete_profiles.id"), default=1)
-    gym: Mapped[str] = mapped_column(String(160))
-    start_date: Mapped[date] = mapped_column(Date)
-    end_date: Mapped[date | None] = mapped_column(Date)
-    notes: Mapped[str] = mapped_column(Text, default="")
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
-    colours: Mapped[list[GymSetColourProgress]] = relationship(
-        back_populates="gym_set", cascade="all, delete-orphan"
-    )
-
-
-Index(
-    "uq_gym_sets_one_active_per_gym",
-    GymSet.athlete_id,
-    GymSet.gym,
-    unique=True,
-    sqlite_where=GymSet.is_active.is_(True),
-)
-
-
-class GymSetColourProgress(TimestampMixin, Base):
-    __tablename__ = "gym_set_colour_progress"
-    __table_args__ = (UniqueConstraint("gym_set_id", "colour", name="uq_gym_set_colour"),)
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    gym_set_id: Mapped[int] = mapped_column(
-        ForeignKey("gym_sets.id", ondelete="CASCADE"), index=True
-    )
-    colour: Mapped[str] = mapped_column(String(32))
-    ordinal: Mapped[int] = mapped_column(Integer)
-    sent_count: Mapped[int] = mapped_column(Integer, default=0)
-    available_problem_count: Mapped[int | None] = mapped_column(Integer)
-    gym_set: Mapped[GymSet] = relationship(back_populates="colours")
-
-    @property
-    def completion_rate(self) -> float | None:
-        if not self.available_problem_count:
-            return None
-        return self.sent_count / self.available_problem_count
-
-
-class RouteBenchmark(TimestampMixin, Base):
-    __tablename__ = "route_benchmarks"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    athlete_id: Mapped[int] = mapped_column(ForeignKey("athlete_profiles.id"), default=1)
-    benchmark_date: Mapped[date] = mapped_column(Date, index=True)
-    top_rope_verified_grade: Mapped[str | None] = mapped_column(String(16))
-    lead_verified_grade: Mapped[str | None] = mapped_column(String(16))
-    target_grade: Mapped[str | None] = mapped_column(String(16))
-    notes: Mapped[str] = mapped_column(Text, default="")
-
-
 class AdaptationEvent(TimestampMixin, Base):
     __tablename__ = "adaptation_events"
 
@@ -643,39 +546,6 @@ class ImportedPlan(TimestampMixin, Base):
     imported_session_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
 
 
-class TrainingNote(TimestampMixin, Base):
-    __tablename__ = "training_notes"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    primary_category: Mapped[NoteCategory] = mapped_column(enum_column(NoteCategory), index=True)
-    title: Mapped[str] = mapped_column(String(240))
-    raw_input: Mapped[str] = mapped_column(Text)
-    cleaned_note: Mapped[str] = mapped_column(Text)
-    summary: Mapped[str] = mapped_column(Text, default="")
-    key_takeaways: Mapped[list[str]] = mapped_column(JSON, default=list)
-    actionable_ideas: Mapped[list[str]] = mapped_column(JSON, default=list)
-    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
-    source_title: Mapped[str | None] = mapped_column(String(240))
-    source_creator: Mapped[str | None] = mapped_column(String(200))
-    source_url: Mapped[str | None] = mapped_column(String(1000))
-    input_type: Mapped[NoteInputType] = mapped_column(enum_column(NoteInputType))
-    classification_confidence: Mapped[Confidence] = mapped_column(enum_column(Confidence))
-    use_for_coaching: Mapped[bool] = mapped_column(Boolean, default=False)
-    favorite: Mapped[bool] = mapped_column(Boolean, default=False)
-    is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
-
-
-class CoachingPrinciple(TimestampMixin, Base):
-    __tablename__ = "coaching_principles"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    source_note_id: Mapped[int | None] = mapped_column(ForeignKey("training_notes.id"))
-    category: Mapped[NoteCategory] = mapped_column(enum_column(NoteCategory))
-    principle: Mapped[str] = mapped_column(Text)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    athlete_approved: Mapped[bool] = mapped_column(Boolean, default=True)
-
-
 class MediaImport(TimestampMixin, Base):
     __tablename__ = "media_imports"
 
@@ -695,3 +565,108 @@ class AppSetting(TimestampMixin, Base):
 
     key: Mapped[str] = mapped_column(String(160), primary_key=True)
     value: Mapped[Any] = mapped_column(JSON)
+
+
+class GarminActivity(TimestampMixin, Base):
+    """Native Garmin observations linked to a factual workout, never inferred RPE."""
+
+    __tablename__ = "garmin_activities"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    external_activity_id: Mapped[str] = mapped_column(String(80), unique=True)
+    activity_date: Mapped[date] = mapped_column(Date, index=True)
+    started_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    start_time_local: Mapped[str | None] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    activity_type: Mapped[str] = mapped_column(String(80))
+    distance_m: Mapped[float | None] = mapped_column(Float)
+    timer_seconds: Mapped[float | None] = mapped_column(Float)
+    moving_seconds: Mapped[float | None] = mapped_column(Float)
+    elapsed_seconds: Mapped[float | None] = mapped_column(Float)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    split_summaries: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    # Per-lap measurements parsed from Garmin's original FIT file (see garmin_fit.py).
+    laps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    laps_meta: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    laps_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    workouts: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    completed_session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("completed_sessions.id", ondelete="SET NULL"), unique=True
+    )
+    candidate_session_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    link_status: Mapped[str] = mapped_column(String(24), default="UNLINKED")
+    needs_review: Mapped[bool] = mapped_column(Boolean, default=True)
+    excluded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    detail_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_session: Mapped[CompletedSession | None] = relationship(
+        back_populates="garmin_activity"
+    )
+
+
+class GarminDailyMetric(TimestampMixin, Base):
+    __tablename__ = "garmin_daily_metrics"
+    date: Mapped[date] = mapped_column(Date, primary_key=True)
+    sleep_seconds: Mapped[float | None] = mapped_column(Float)
+    sleep_deep_seconds: Mapped[float | None] = mapped_column(Float)
+    sleep_light_seconds: Mapped[float | None] = mapped_column(Float)
+    sleep_rem_seconds: Mapped[float | None] = mapped_column(Float)
+    sleep_awake_seconds: Mapped[float | None] = mapped_column(Float)
+    sleep_score: Mapped[float | None] = mapped_column(Float)
+    sleep_score_qualifier: Mapped[str | None] = mapped_column(String(40))
+    sleep_start_local: Mapped[str | None] = mapped_column(String(40))
+    sleep_end_local: Mapped[str | None] = mapped_column(String(40))
+    sleep_average_hr: Mapped[float | None] = mapped_column(Float)
+    sleep_average_respiration: Mapped[float | None] = mapped_column(Float)
+    sleep_average_spo2: Mapped[float | None] = mapped_column(Float)
+    sleep_lowest_spo2: Mapped[float | None] = mapped_column(Float)
+    sleep_average_stress: Mapped[float | None] = mapped_column(Float)
+    sleep_awake_count: Mapped[float | None] = mapped_column(Float)
+    sleep_need_minutes: Mapped[float | None] = mapped_column(Float)
+    sleep_feedback: Mapped[str | None] = mapped_column(String(80))
+    resting_hr: Mapped[float | None] = mapped_column(Float)
+    hrv_last_night: Mapped[float | None] = mapped_column(Float)
+    hrv_weekly_average: Mapped[float | None] = mapped_column(Float)
+    hrv_baseline_low: Mapped[float | None] = mapped_column(Float)
+    hrv_baseline_high: Mapped[float | None] = mapped_column(Float)
+    hrv_status: Mapped[str | None] = mapped_column(String(40))
+    hrv_5min_high: Mapped[float | None] = mapped_column(Float)
+    stress_average: Mapped[float | None] = mapped_column(Float)
+    body_battery_min: Mapped[float | None] = mapped_column(Float)
+    body_battery_max: Mapped[float | None] = mapped_column(Float)
+    body_battery_charged: Mapped[float | None] = mapped_column(Float)
+    body_battery_drained: Mapped[float | None] = mapped_column(Float)
+    body_battery_sleep_charge: Mapped[float | None] = mapped_column(Float)
+    steps: Mapped[int | None] = mapped_column(Integer)
+    sections: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProviderPayload(Base):
+    """Changed responses are append-only so normalisation can be audited."""
+
+    __tablename__ = "provider_payloads"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider", "kind", "external_key", "payload_hash", name="uq_provider_payload_revision"
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(24), default="GARMIN_MCP")
+    kind: Mapped[str] = mapped_column(String(40))
+    external_key: Mapped[str] = mapped_column(String(100), index=True)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    normalizer_version: Mapped[str] = mapped_column(String(24), default="garmin-v1")
+
+
+class GarminSyncRun(Base):
+    __tablename__ = "garmin_sync_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(24), default="RUNNING")
+    counts: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    errors: Mapped[list[str]] = mapped_column(JSON, default=list)

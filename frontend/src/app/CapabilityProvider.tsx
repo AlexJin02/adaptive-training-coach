@@ -8,7 +8,6 @@ const unavailable: ApiCapabilities = {
   image_extraction: false,
   text_extraction: false,
   transcription: false,
-  note_processing: false,
   ai_session_analysis: false,
   ai_adaptation: false,
   ai_weekly_review: false,

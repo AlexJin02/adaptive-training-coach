@@ -23,8 +23,8 @@ export function formatLongDate(value: string): string {
 
 export function formatPace(seconds?: number | null): string {
   if (!seconds || !Number.isFinite(seconds)) return '—'
-  const minutes = Math.floor(seconds / 60)
-  return `${minutes}:${String(Math.round(seconds % 60)).padStart(2, '0')}`
+  const rounded = Math.round(seconds)
+  return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, '0')}`
 }
 
 export function formatDuration(minutes?: number | null): string {

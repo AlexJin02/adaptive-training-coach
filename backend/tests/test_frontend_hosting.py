@@ -46,3 +46,16 @@ def test_frontend_hosting_does_not_escape_the_dist_directory(
 
     assert response.status_code == 404
     assert "not public" not in response.text
+
+
+def test_storage_failure_is_visible_to_launcher_and_browser(client, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    def inaccessible(_db):
+        raise OperationalError("SELECT", {}, Exception("unable to open database file"))
+
+    monkeypatch.setattr("app.api.core.check_storage", inaccessible)
+    for endpoint in ("health", "capabilities"):
+        response = client.get(f"/api/v1/{endpoint}")
+        assert response.status_code == 503
+        assert response.json()["code"] == "LOCAL_STORAGE_UNAVAILABLE"

@@ -4,6 +4,7 @@ from typing import Any
 
 from app import models
 from app.enums import Confidence, FatigueDomain, ReadinessLabel, Sport
+from app.services import strides as stride_rules
 from app.training_engine.config import (
     HALF_LIFE_HOURS,
     HIGH_FATIGUE_THRESHOLD,
@@ -114,6 +115,7 @@ def compact_session_analysis(value: dict[str, Any] | None) -> dict[str, Any] | N
 
 
 def completed_session(item: models.CompletedSession) -> dict[str, Any]:
+    garmin = item.garmin_activity
     result: dict[str, Any] = {
         "id": item.id,
         "date": item.session_date.isoformat(),
@@ -125,6 +127,21 @@ def completed_session(item: models.CompletedSession) -> dict[str, Any]:
         "distance_km": None,
         "rpe": item.rpe,
         "srpe_load": item.srpe_load,
+        "objective_source": "GARMIN" if garmin else "RECORDED",
+        "garmin_activity_id": garmin.external_activity_id if garmin else None,
+        "garmin_record_id": garmin.id if garmin else None,
+        "garmin_synced_at": garmin.synced_at.isoformat() if garmin else None,
+        "garmin_metrics": garmin.metrics if garmin else None,
+        "garmin_title": garmin.title if garmin else None,
+        "garmin_timer_seconds": garmin.timer_seconds if garmin else None,
+        "garmin_elapsed_seconds": garmin.elapsed_seconds if garmin else None,
+        "garmin_moving_seconds": garmin.moving_seconds if garmin else None,
+        "garmin_start_time_local": garmin.start_time_local if garmin else None,
+        "garmin_laps": (garmin.laps or []) if garmin else [],
+        "garmin_laps_meta": (garmin.laps_meta or {}) if garmin else {},
+        "stride_check": item.athlete_stride_check,
+        "stride_summary": stride_rules.summary(item),
+        "lap_source": "PREVIOUSLY_RECORDED" if item.running and item.running.splits else None,
         "average_pace_seconds_per_km": None,
         "average_hr": None,
         "max_hr": None,
@@ -229,51 +246,6 @@ def completed_session(item: models.CompletedSession) -> dict[str, Any]:
             }
         )
     return result
-
-
-def tb2(item: models.TB2Benchmark) -> dict[str, Any]:
-    return {
-        "id": item.id,
-        "date": item.benchmark_date.isoformat(),
-        "board": item.board,
-        "angle": item.angle_degrees,
-        "verified_grade": item.verified_grade,
-        "estimated_grade": item.estimated_grade,
-        "notes": item.notes,
-        "is_demo": item.is_demo,
-    }
-
-
-def gym_set(item: models.GymSet) -> dict[str, Any]:
-    return {
-        "id": item.id,
-        "gym": item.gym,
-        "start_date": item.start_date.isoformat(),
-        "end_date": item.end_date.isoformat() if item.end_date else None,
-        "notes": item.notes,
-        "is_active": item.is_active,
-        "is_demo": item.is_demo,
-        "progress": [
-            {
-                "colour": row.colour,
-                "ordinal": row.ordinal,
-                "sent_count": row.sent_count,
-                "available_problem_count": row.available_problem_count,
-            }
-            for row in sorted(item.colours, key=lambda row: row.ordinal)
-        ],
-    }
-
-
-def route_benchmark(item: models.RouteBenchmark | None) -> dict[str, Any] | None:
-    if item is None:
-        return None
-    return {
-        "top_rope_verified_grade": item.top_rope_verified_grade,
-        "lead_verified_grade": item.lead_verified_grade,
-        "target_grade": item.target_grade,
-        "last_updated": item.benchmark_date.isoformat(),
-    }
 
 
 def adaptation(item: models.AdaptationEvent, title: str = "Planned session") -> dict[str, Any]:

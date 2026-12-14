@@ -1,7 +1,6 @@
 # AI contracts
 
-> Current normal-use scope: optional screenshot/text extraction, transcription, and note
-> organisation only. Weekly/monthly reports do not call GPT, and weekly/monthly plans are generated
+> Current normal-use scope: optional screenshot/text extraction, workout transcription only. Weekly/monthly reports do not call GPT, and weekly/monthly plans are generated
 > outside the app then parsed deterministically after a visible preview. Legacy planner/adaptation
 > contracts below remain documented only for database and API compatibility.
 
@@ -12,7 +11,7 @@ work. Sections labelled **Implemented** describe the checked-in API. Sections la
 **Acceptance target** are requirements, not claims that the behavior already exists.
 
 AI is optional and backend-only. Core workout logging, state, load, fatigue, readiness,
-progress, deterministic adaptation, notes, and deterministic weekly review work without an API
+deterministic adaptation and deterministic weekly review work without an API
 key. The browser never receives `OPENAI_API_KEY`.
 
 ## Implemented boundary rules
@@ -20,8 +19,8 @@ key. The browser never receives `OPENAI_API_KEY`.
 - Provider prose is parsed into Pydantic models before a successful adapter result is returned.
 - Unknown workout-extraction values use `value = null`; every extraction field also has
   `confidence` and `source`.
-- Extraction and note-processing endpoints return data to review. They do not create a completed
-  session or training note.
+- Extraction endpoints return data to review. They do not create a completed
+  session.
 - The React flows expose an editable review/confirmation step before calling the ordinary save
   endpoints. The completed-session API does not currently require a server-issued preview token.
 - Completed-session analysis is commentary stored on the completed session. It does not compute
@@ -29,8 +28,6 @@ key. The browser never receives `OPENAI_API_KEY`.
 - AI plan work starts only after a deterministic proposal exists. The service accepts AI wording
   only when its action exactly matches the deterministic action, and it retains the
   deterministic plan patch.
-- Training notes default to `use_for_coaching = false`. Only explicitly approved notes and active
-  coaching principles are included in AI adaptation context.
 - Provider/model selection is centralized in backend environment settings.
 
 ## Implemented shared types
@@ -57,7 +54,7 @@ ai_configured
 image_extraction
 text_extraction
 transcription
-note_processing
+garmin_sync_available (local command availability; sync verifies authentication)
 ai_session_analysis
 ai_adaptation
 ai_weekly_review
@@ -117,46 +114,9 @@ set fields. Those details must be added in the manual editor after extraction.
 Extraction alone never changes load or readiness. The frontend confirmation uses the normal
 completed-session endpoint.
 
-## `transcribe_training_note()`
+## Workout transcription
 
-**Implemented endpoint:** `POST /api/v1/ai/notes/transcribe`
-
-The request uses multipart field `audio` plus optional `retain_raw`. The backend supplies a prompt
-containing Chinese/English running and climbing terminology such as LT1, LT2, VO2max, TB2, heel
-hook, max hangs, power endurance, and RPE.
-
-The successful API response is currently:
-
-```json
-{"transcript": "..."}
-```
-
-It does not include detected languages, duration, warnings, trace metadata, or a media/preview
-ID. The transcript is not organized or saved automatically. As with images, raw audio is written
-to disk only when retention is enabled; otherwise only the audit row and transcript payload are
-stored.
-
-## `process_training_note()`
-
-**Implemented endpoint:** `POST /api/v1/ai/notes/process`
-
-Input contains `raw_input` and `input_type`; the current adapter sends only the raw text to the
-model. It returns:
-
-```text
-primary_category: RUNNING | CLIMBING | STRENGTH_MOBILITY
-title
-cleaned_note
-summary
-key_takeaways[]
-actionable_ideas[]
-tags[]
-classification_confidence
-```
-
-The processor has no field that can activate coaching use or create a coaching principle. The
-athlete can edit every returned field before `POST /api/v1/training-notes`; saved notes default to
-`use_for_coaching = false`.
+`transcribe_workout_audio()` handles `/ai/workouts/transcribe`; `transcribe_running_feedback()` handles `/ai/running-feedback/transcribe`. Both accept validated audio and return an editable transcript. Saving still requires an explicit workout or feedback confirmation. Training Notes transcription and processing endpoints have been removed.
 
 ## `analyse_completed_session()`
 
@@ -186,7 +146,7 @@ context includes:
 - current latent fatigue and readiness labels;
 - next seven days of planned sessions;
 - the complete deterministic action/reason/evidence/patch; and
-- active approved principles plus notes with `use_for_coaching = true`.
+- no Training Notes or coaching-principle context; those features are removed.
 
 The typed AI output is:
 
@@ -249,7 +209,7 @@ Current mocked tests verify:
 - distinct typed outputs for session analysis and weekly review; and
 - the AI-enabled weekly-review context/service path with a mocked typed result.
 
-Separate deterministic/service tests cover mixed Chinese-English note classification,
+Separate deterministic/service tests cover source-data integrity,
 `use_for_coaching = false` plan safety, plan-move preservation, backup path scrubbing/replacement,
 and engine safety scenarios. No automated test makes a live provider request.
 
@@ -263,6 +223,6 @@ Before treating the full AI contract as complete, add and verify:
 - preview IDs and durable confirmation/provenance links;
 - trace fields with provider/model/prompt/schema versions;
 - typed nested split/interval rows and climbing/strength extraction fields;
-- explicit context-length limits and approved-note context for weekly review; and
+- explicit context-length limits for weekly review; and
 - mocked tests for media cleanup/retention, preview non-mutation, invalid enums/ranges, provider
   failures, and deterministic numeric precedence.

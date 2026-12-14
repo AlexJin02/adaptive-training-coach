@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings, get_settings
-from app.enums import AdaptationAction, Confidence, NoteCategory, SessionPriority, Sport
+from app.enums import AdaptationAction, Confidence, SessionPriority, Sport
 from app.session_types import normalise_session_type
 
 
@@ -49,7 +49,7 @@ def _normalise_audio_upload(filename: str, media_type: str) -> tuple[str, str]:
     return clean_name, clean_media_type
 
 
-def _transcription_error(response: httpx.Response) -> str:
+def _provider_error(response: httpx.Response) -> str:
     try:
         payload = response.json()
     except ValueError:
@@ -76,9 +76,7 @@ def _transcribe_audio(audio: bytes, filename: str, media_type: str, prompt: str)
         response.raise_for_status()
         transcript = response.json().get("text")
     except httpx.HTTPStatusError as exc:
-        raise AIUnavailableError(
-            f"Transcription failed: {_transcription_error(exc.response)}"
-        ) from exc
+        raise AIUnavailableError(f"Transcription failed: {_provider_error(exc.response)}") from exc
     except (httpx.HTTPError, AttributeError, ValueError) as exc:
         raise AIUnavailableError(
             "Transcription failed because OpenAI could not be reached."
@@ -215,17 +213,6 @@ def normalise_workout_extraction(
     return extraction
 
 
-class ProcessedNote(StrictAIOutput):
-    primary_category: NoteCategory
-    title: str
-    cleaned_note: str
-    summary: str
-    key_takeaways: list[str]
-    actionable_ideas: list[str]
-    tags: list[str]
-    classification_confidence: Confidence
-
-
 class SessionAnalysisInput(BaseModel):
     primary_goal: str
     running_phase: str
@@ -261,7 +248,6 @@ class PlanAdaptationInput(BaseModel):
     readiness: dict[str, Any]
     upcoming_seven_days: list[dict[str, Any]]
     deterministic_rule_result: dict[str, Any]
-    approved_coaching_principles: list[str] = Field(default_factory=list)
 
 
 class PlanAdaptationOutput(StrictAIOutput):
@@ -359,8 +345,6 @@ class MonthlyPlanningContext(BaseModel):
     previous_monthly_summaries: list[dict[str, Any]]
     recent_weekly_summaries: list[dict[str, Any]]
     running_volume_progression: dict[str, Any]
-    running_performance_progression: dict[str, Any]
-    climbing_benchmark_progression: dict[str, Any]
     readiness_fatigue_trend: dict[str, Any]
     known_future_constraints: list[dict[str, Any]]
     locked_events: list[dict[str, Any]]
@@ -470,6 +454,8 @@ def _responses_json(
         )
         response.raise_for_status()
         body = response.json()
+    except httpx.HTTPStatusError as exc:
+        raise AIUnavailableError(f"OpenAI request failed: {_provider_error(exc.response)}") from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise AIUnavailableError(f"OpenAI request failed: {exc}") from exc
     output_text = body.get("output_text")
@@ -581,7 +567,7 @@ def extract_workout_from_text(
         schema_name="workout_extraction",
         schema=_workout_schema(),
         model=settings.openai_model,
-        reasoning_effort="minimal",
+        reasoning_effort=settings.openai_extraction_reasoning_effort,
     )
     extraction = _validate_provider_output(WorkoutExtraction, data)
     return normalise_workout_extraction(extraction, reference_date=local_date)
@@ -607,72 +593,18 @@ def extract_workout_from_image(image: bytes, media_type: str) -> WorkoutExtracti
         schema_name="workout_image_extraction",
         schema=_workout_schema(),
         model=settings.openai_vision_model,
+        reasoning_effort=settings.openai_extraction_reasoning_effort,
     )
     extraction = _validate_provider_output(WorkoutExtraction, data)
     return normalise_workout_extraction(extraction, reference_date=local_date)
 
 
-def transcribe_training_note(audio: bytes, filename: str, media_type: str) -> str:
+def transcribe_workout_audio(audio: bytes, filename: str, media_type: str) -> str:
     prompt = (
         "Chinese and English running/climbing note. Vocabulary: LT1, LT2, threshold, VO2max, "
         "Tension Board, TB2, heel hook, toe hook, limit bouldering, max hangs, power endurance, RPE."
     )
     return _transcribe_audio(audio, filename, media_type, prompt)
-
-
-def classify_note_text(text: str) -> tuple[NoteCategory, Confidence]:
-    lowered = text.lower()
-    running_terms = (
-        "run",
-        "running",
-        "threshold",
-        "lt1",
-        "lt2",
-        "vo2",
-        "pace",
-        "跑",
-        "馬拉松",
-        "马拉松",
-    )
-    climbing_terms = (
-        "climb",
-        "boulder",
-        "tension board",
-        "tb2",
-        "heel hook",
-        "攀岩",
-        "抱石",
-        "爬",
-    )
-    strength_terms = ("strength", "mobility", "squat", "deadlift", "力量", "拉伸")
-    scores = {
-        NoteCategory.RUNNING: sum(term in lowered for term in running_terms),
-        NoteCategory.CLIMBING: sum(term in lowered for term in climbing_terms),
-        NoteCategory.STRENGTH_MOBILITY: sum(term in lowered for term in strength_terms),
-    }
-    category = max(scores, key=scores.get)
-    score = scores[category]
-    return (
-        category,
-        Confidence.HIGH if score >= 2 else Confidence.MODERATE if score == 1 else Confidence.LOW,
-    )
-
-
-def process_training_note(text: str) -> ProcessedNote:
-    settings = get_settings()
-    schema = ProcessedNote.model_json_schema()
-    data = _responses_json(
-        system=(
-            "Organise a training knowledge note. Classify exactly RUNNING, CLIMBING, or "
-            "STRENGTH_MOBILITY. Preserve Chinese/English training terms. Notes are advisory "
-            "knowledge and must never claim to alter a plan."
-        ),
-        user_content=[{"type": "input_text", "text": text}],
-        schema_name="processed_training_note",
-        schema=schema,
-        model=settings.openai_model,
-    )
-    return _validate_provider_output(ProcessedNote, data)
 
 
 def analyse_completed_session(

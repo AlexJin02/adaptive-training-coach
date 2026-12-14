@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { BarChart, ChartEmpty, GradePyramid, LineChart } from './charts'
+import { BarChart, ChartEmpty, LineChart } from './charts'
 
 describe('auditable charts', () => {
   it('shows an explicit no-data state instead of inventing a trend', () => {
@@ -56,10 +56,4 @@ describe('auditable charts', () => {
     expect(container.querySelectorAll('.chart-hover-target[tabindex="0"]')).toHaveLength(2)
   })
 
-  it('retains colour labels when rendering a gym pyramid', () => {
-    render(<GradePyramid rows={[{ label: 'Yellow', value: 8, available: 8, colour: '#e8cf4a' }, { label: 'Blue', value: 1, available: 6, colour: '#4f91ee' }]} mode="percent" />)
-    expect(screen.getByText('Yellow')).toBeInTheDocument()
-    expect(screen.getByText('100%')).toBeInTheDocument()
-    expect(screen.getByText('17%')).toBeInTheDocument()
-  })
 })

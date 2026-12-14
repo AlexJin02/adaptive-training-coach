@@ -7,18 +7,17 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models
-from app.ai.functions import WeeklyReviewInput, WeeklyReviewOutput, classify_note_text
+from app.ai.functions import WeeklyReviewInput, WeeklyReviewOutput
 from app.enums import (
     AdaptationAction,
     AdaptationDecision,
     AdaptationSource,
     Confidence,
-    NoteCategory,
     PlanStatus,
     SessionPriority,
     Sport,
 )
-from app.services import core, data_portability, demo, notes, reporting
+from app.services import core, data_portability, demo, reporting
 
 
 def test_frontend_settings_contract_and_patch(client: TestClient) -> None:
@@ -263,77 +262,6 @@ def test_snapshot_service_upserts_by_source_key(db: Session) -> None:
     assert db.scalar(select(func.count(models.ReadinessSnapshot.id))) == 1
 
 
-def test_riegel_estimate_and_recent_actual_10k_override(client: TestClient) -> None:
-    five_k_date = date.today() - timedelta(days=10)
-    first = client.post(
-        "/api/v1/completed-sessions",
-        json={
-            "date": five_k_date.isoformat(),
-            "workout_kind": "RUNNING",
-            "session_type": "Race",
-            "duration_minutes": 22,
-            "distance_km": 5,
-            "rpe": 9,
-        },
-    )
-    assert first.status_code == 201
-    state = client.get("/api/v1/athlete-state/running").json()
-    assert state["estimated_10k"]["value"] is None
-
-    actual = client.post(
-        "/api/v1/completed-sessions",
-        json={
-            "date": (date.today() - timedelta(days=5)).isoformat(),
-            "workout_kind": "RUNNING",
-            "session_type": "Race",
-            "duration_minutes": 45,
-            "distance_km": 10,
-            "rpe": 9,
-        },
-    )
-    assert actual.status_code == 201
-    state = client.get("/api/v1/athlete-state/running").json()
-    assert state["estimated_10k"]["value"] is None
-
-
-def test_threshold_and_lt1_evidence_are_derived(client: TestClient) -> None:
-    # Deliberately backfill newest to oldest; derivation must not depend on entry order.
-    for offset, pace, hr in [(4, "5:10", 149), (8, "5:15", 147), (12, "5:20", 145)]:
-        response = client.post(
-            "/api/v1/completed-sessions",
-            json={
-                "date": (date.today() - timedelta(days=offset)).isoformat(),
-                "workout_kind": "RUNNING",
-                "session_type": "Easy",
-                "duration_minutes": 50,
-                "distance_km": 9,
-                "average_pace": pace,
-                "average_hr": hr,
-                "rpe": 3,
-            },
-        )
-        assert response.status_code == 201
-    state = client.get("/api/v1/athlete-state/running").json()
-    assert state["lt1_pace_range"] is None
-    response = client.post(
-        "/api/v1/completed-sessions",
-        json={
-            "date": date.today().isoformat(),
-            "workout_kind": "RUNNING",
-            "session_type": "Threshold",
-            "duration_minutes": 60,
-            "distance_km": 12,
-            "average_pace": "4:20",
-            "average_hr": 170,
-            "rpe": 7,
-        },
-    )
-    assert response.status_code == 201
-    state = client.get("/api/v1/athlete-state/running").json()
-    assert state["lt1_pace_range"] is None
-    assert state["lt2_pace_seconds_per_km"] is None
-
-
 def test_accept_move_preserves_original_and_creates_linked_successor(db: Session) -> None:
     original_date = date.today() + timedelta(days=1)
     new_date = original_date + timedelta(days=2)
@@ -407,40 +335,6 @@ def test_accept_reduce_intensity_changes_target_not_only_status(db: Session) -> 
     assert plan.status == PlanStatus.MODIFIED
     assert plan.target_rpe_min == pytest.approx(7.6)
     assert plan.target_rpe_max == pytest.approx(7.6)
-
-
-def test_mixed_chinese_english_note_classifies_running() -> None:
-    category, confidence = classify_note_text(
-        "这个 threshold 训练与 LT2 有关，今天控制在 RPE 7，之后再跑 easy。"
-    )
-    assert category == NoteCategory.RUNNING
-    assert confidence == Confidence.HIGH
-
-
-def test_unapproved_dramatic_note_cannot_change_plan(db: Session) -> None:
-    plan = core.create_planned_session(
-        db,
-        {
-            "date": date.today() + timedelta(days=1),
-            "workout_kind": "RUNNING",
-            "session_type": "Easy",
-            "title": "Easy run",
-            "planned_distance_km": 8,
-        },
-    )
-    notes.create_note(
-        db,
-        {
-            "primary_category": "RUNNING",
-            "title": "Dramatic internet advice",
-            "raw_input": "Immediately double all weekly mileage.",
-            "cleaned_note": "Immediately double all weekly mileage.",
-            "use_for_coaching": False,
-        },
-    )
-    db.refresh(plan)
-    assert plan.planned_distance_km == 8
-    assert db.scalar(select(func.count(models.AdaptationEvent.id))) == 0
 
 
 def test_backup_omits_host_media_paths_and_restore_replaces_atomically(db: Session) -> None:
@@ -617,57 +511,6 @@ def test_recovery_rejects_unknown_or_out_of_range_soreness(
     assert response.status_code == 422
 
 
-def test_tb2_endpoint_rejects_non_tb2_board(client: TestClient) -> None:
-    response = client.post(
-        "/api/v1/climbing/tb2-benchmarks",
-        json={
-            "date": date.today().isoformat(),
-            "board": "MoonBoard",
-            "angle": 40,
-            "verified_grade": "6C",
-        },
-    )
-    assert response.status_code == 422
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        {"colour": "Yellow", "sent_count": -1, "available_problem_count": 2},
-        {"colour": "Yellow", "sent_count": 1, "available_problem_count": -1},
-        {"colour": "Yellow", "sent_count": 3, "available_problem_count": 2},
-    ],
-)
-def test_gym_progress_rejects_impossible_counts(client: TestClient, row: dict[str, object]) -> None:
-    response = client.post(
-        "/api/v1/climbing/gym-sets",
-        json={
-            "gym": "Validation Gym",
-            "start_date": date.today().isoformat(),
-            "progress": [row],
-        },
-    )
-    assert response.status_code == 422
-
-
-def test_gym_progress_patch_rejects_sent_above_available(client: TestClient) -> None:
-    created = client.post(
-        "/api/v1/climbing/gym-sets",
-        json={
-            "gym": "Validation Gym",
-            "start_date": date.today().isoformat(),
-            "progress": [{"colour": "Yellow", "sent_count": 1, "available_problem_count": 2}],
-        },
-    )
-    assert created.status_code == 201
-    assert created.json()["is_active"] is True
-    response = client.patch(
-        f"/api/v1/climbing/gym-sets/{created.json()['id']}/progress",
-        json={"progress": [{"colour": "Yellow", "sent_count": 3, "available_problem_count": 2}]},
-    )
-    assert response.status_code == 422
-
-
 def test_persisted_medium_finger_soreness_blocks_progression(db: Session) -> None:
     first_day = date.today() - timedelta(days=10)
     second_day = date.today() - timedelta(days=3)
@@ -724,13 +567,12 @@ def test_demo_contains_high_fatigue_adaptation_and_is_removable(db: Session) -> 
     assert demo.seed_demo(db) > 0
     adaptations = list(db.scalars(select(models.AdaptationEvent)))
     assert adaptations == []
-    progress = reporting.progress_data(db, "4 weeks")
-    assert progress["running"]["run_frequency"] > 0
-    assert progress["climbing"]["session_count"] > 0
+    sessions = core.list_completed_sessions(db)
+    assert any(row.sport.value == "RUNNING" for row in sessions)
+    assert any(row.sport.value == "CLIMBING" for row in sessions)
     removed = demo.remove_demo(db)
     assert removed > 0
-    assert db.scalar(select(func.count(models.RunningFitnessEstimate.id))) == 0
-    assert db.scalar(select(func.count(models.ThresholdEstimate.id))) == 0
+    assert db.scalar(select(func.count(models.CompletedSession.id))) == 0
 
 
 def test_phase_changes_are_append_only_history(db: Session) -> None:

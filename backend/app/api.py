@@ -5,22 +5,18 @@ from datetime import date, time
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.ai import (
     AIUnavailableError,
     extract_workout_from_text,
-    process_training_note,
 )
 from app.config import get_settings
 from app.db import DatabaseSession, get_db
 from app.enums import (
     ClimbingPhase,
-    Confidence,
-    EstimateType,
-    NoteCategory,
-    NoteInputType,
     PlanStatus,
     RunningPhase,
     SessionPriority,
@@ -31,16 +27,19 @@ from app.services import (
     core,
     data_portability,
     demo,
-    external_workflows,
+    garmin,
+    handoff,
     media,
-    notes,
+    performance,
     planning,
     reporting,
+    review,
     serializers,
     settings_service,
-    strava,
+    today,
     uploads,
 )
+from app.services.garmin_mcp import GarminUnavailableError
 from app.session_types import normalise_session_type
 
 router = APIRouter()
@@ -49,6 +48,68 @@ DateType = date
 
 class InputModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+
+class GarminSyncInput(InputModel):
+    start: DateType | None = None
+    end: DateType | None = None
+
+
+class GarminReviewInput(InputModel):
+    session_type: Literal["EASY", "LONG_RUN", "QUALITY", "RACE", "UNCLASSIFIED"] | None = None
+    rpe: float | None = Field(None, ge=1, le=10)
+    planned_session_id: int | None = None
+    completed_session_id: int | None = None
+    subjective_feedback_text: str | None = Field(None, max_length=20000)
+    subjective_feedback_source: Literal["TEXT", "VOICE", "NONE"] = "NONE"
+    title: str | None = Field(None, max_length=200)
+    notes: str | None = Field(None, max_length=20000)
+    stride_check: Literal["NONE", "PRESENT"] | None = None
+
+
+@router.get("/integrations/garmin/status")
+def garmin_status(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    return garmin.data_status(db)
+
+
+@router.get("/integrations/garmin/runs/inbox")
+def garmin_inbox(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    items = garmin.inbox(db)
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/integrations/garmin/sync")
+def garmin_sync(payload: GarminSyncInput, db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    try:
+        return garmin.sync(db, payload.start, payload.end)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except GarminUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/completed-sessions/{session_id}/garmin-sync")
+def garmin_sync_session(session_id: int, db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    try:
+        return garmin.sync_session(db, session_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except GarminUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/integrations/garmin/runs/{activity_id}/review")
+def garmin_review(
+    activity_id: int, payload: GarminReviewInput, db: DatabaseSession = Depends(get_db)
+) -> dict[str, Any]:
+    try:
+        return garmin.review(db, activity_id, payload.model_dump(exclude_unset=True))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 class ProfilePatch(InputModel):
@@ -123,55 +184,6 @@ class PlannedSessionPatch(InputModel):
     structured_blocks: list[dict[str, Any]] | None = None
     is_locked: bool | None = None
     revision_reason: str = "Manual Calendar edit"
-
-
-class PlanTextInput(InputModel):
-    cadence: Literal["WEEKLY", "MONTHLY"]
-    markdown: str = Field(min_length=1, max_length=200_000)
-
-
-class MonthlyWeekTargetInput(InputModel):
-    week: int = Field(ge=1, le=6)
-    distance_km: float = Field(ge=0)
-
-
-class MonthlySessionStructureInput(InputModel):
-    session_type: str = Field(min_length=1, max_length=80)
-    sessions_per_week: float = Field(ge=0, le=14)
-
-
-class MonthlyRunningInput(InputModel):
-    phase: str = Field(default="", max_length=160)
-    monthly_objective: str = Field(default="", max_length=4000)
-    sessions_per_week: float | None = Field(None, ge=0, le=14)
-    session_structure: list[MonthlySessionStructureInput] = Field(default_factory=list)
-    weekly_distance_targets: list[MonthlyWeekTargetInput] = Field(default_factory=list)
-    quality_guidance: str = Field(default="", max_length=4000)
-    long_run_guidance: str = Field(default="", max_length=4000)
-    long_run_targets: list[MonthlyWeekTargetInput] = Field(default_factory=list)
-    key_principles: list[str] = Field(default_factory=list, max_length=30)
-    other_notes: str = Field(default="", max_length=8000)
-
-
-class MonthlyClimbingInput(InputModel):
-    phase: str = Field(default="", max_length=160)
-    sessions_per_week: float | None = Field(None, ge=0, le=14)
-    target_structure: list[MonthlySessionStructureInput] = Field(default_factory=list)
-    board_focus: str = Field(default="", max_length=4000)
-    key_principles: list[str] = Field(default_factory=list, max_length=30)
-    other_notes: str = Field(default="", max_length=8000)
-
-
-class MonthlyAuxiliaryInput(InputModel):
-    strength: str = Field(default="", max_length=4000)
-    mobility: str = Field(default="", max_length=4000)
-
-
-class MonthlyBlockEditInput(InputModel):
-    running: MonthlyRunningInput
-    climbing: MonthlyClimbingInput
-    auxiliary: MonthlyAuxiliaryInput
-    general_notes: str = Field(default="", max_length=8000)
 
 
 class CompletedSessionInput(InputModel):
@@ -249,24 +261,6 @@ class CompletedSessionInput(InputModel):
         return self
 
 
-class StravaRunReviewInput(InputModel):
-    session_type: Literal["EASY", "LONG_RUN", "QUALITY", "RACE"]
-    title: str | None = Field(None, max_length=200)
-    rpe: float = Field(ge=1, le=10)
-    subjective_feedback_text: str | None = Field(None, max_length=5000)
-    subjective_feedback_source: Literal["VOICE", "TEXT", "NONE"] = "NONE"
-
-    @model_validator(mode="after")
-    def validate_feedback(self) -> StravaRunReviewInput:
-        text = (self.subjective_feedback_text or "").strip()
-        self.subjective_feedback_text = text or None
-        if not text:
-            self.subjective_feedback_source = "NONE"
-        elif self.subjective_feedback_source == "NONE":
-            self.subjective_feedback_source = "TEXT"
-        return self
-
-
 class RecoveryInput(InputModel):
     date: date
     sleep_duration_hours: float | None = Field(None, ge=0, le=24)
@@ -294,73 +288,6 @@ class RecoveryInput(InputModel):
 
 class PhaseInput(InputModel):
     phase: str
-
-
-class TB2Input(InputModel):
-    date: date
-    board: Literal["TB2"] = "TB2"
-    angle: int = Field(ge=0, le=90)
-    verified_grade: str
-    estimated_grade: str | None = None
-    notes: str | None = None
-
-
-class GymColourProgressInput(InputModel):
-    colour: Literal["Yellow", "Green", "Purple", "Grey", "Blue", "Red", "Black"]
-    ordinal: int | None = Field(None, ge=1)
-    sent_count: int = Field(ge=0)
-    available_problem_count: int | None = Field(None, ge=0)
-
-    @model_validator(mode="after")
-    def validate_counts(self) -> GymColourProgressInput:
-        if (
-            self.available_problem_count is not None
-            and self.sent_count > self.available_problem_count
-        ):
-            raise ValueError("sent_count cannot exceed available_problem_count")
-        return self
-
-
-class GymSetInput(InputModel):
-    gym: str
-    start_date: date
-    notes: str | None = None
-    progress: list[GymColourProgressInput] = Field(default_factory=list)
-
-
-class GymProgressPatch(InputModel):
-    progress: list[GymColourProgressInput]
-
-
-class RouteInput(InputModel):
-    top_rope_verified_grade: str | None = None
-    lead_verified_grade: str | None = None
-    target_grade: str | None = None
-    last_updated: date | None = None
-    notes: str | None = None
-
-
-class NoteInput(InputModel):
-    primary_category: NoteCategory
-    title: str
-    raw_input: str
-    cleaned_note: str | None = None
-    summary: str | None = None
-    key_takeaways: list[str] = Field(default_factory=list)
-    actionable_ideas: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    source_title: str | None = None
-    source_creator: str | None = None
-    source_url: str | None = None
-    input_type: NoteInputType = NoteInputType.TEXT
-    classification_confidence: Confidence | None = None
-    use_for_coaching: bool = False
-    favorite: bool = False
-
-
-class NoteProcessInput(InputModel):
-    raw_input: str = Field(min_length=1)
-    input_type: NoteInputType = NoteInputType.TEXT
 
 
 class TextExtractionInput(InputModel):
@@ -445,11 +372,6 @@ class PlanningProposalEdit(InputModel):
     proposed_plan: dict[str, Any]
 
 
-class CoachingPrincipleInput(InputModel):
-    principle: str = Field(min_length=1)
-    source_note_id: int | None = None
-
-
 class SettingsPatch(InputModel):
     gym_name: str | None = None
     grade_display: str | None = None
@@ -458,33 +380,15 @@ class SettingsPatch(InputModel):
     engine: dict[str, Any] | None = None
 
 
-class RunningEstimateInput(InputModel):
-    estimated_10k_seconds: float | None = Field(None, gt=0)
-    confidence: Confidence
-    source_event: str
-    source_date: date
-    formula: str
-    evidence: str = ""
-
-
-class ThresholdEstimateInput(InputModel):
-    estimate_type: EstimateType
-    pace_low_seconds_per_km: float | None = Field(None, gt=0)
-    pace_high_seconds_per_km: float | None = Field(None, gt=0)
-    hr_low: int | None = Field(None, gt=0)
-    hr_high: int | None = Field(None, gt=0)
-    confidence: Confidence
-    source: str
-    measured_at: date
-
-
 @router.get("/health")
-def health() -> dict[str, str]:
+def health(db: DatabaseSession = Depends(get_db)) -> dict[str, str]:
+    core.check_storage(db)
     return {"status": "ok"}
 
 
 @router.get("/capabilities")
-def capabilities() -> dict[str, Any]:
+def capabilities(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    core.check_storage(db)
     settings = get_settings()
     configured = bool(settings.openai_api_key)
     return {
@@ -492,7 +396,6 @@ def capabilities() -> dict[str, Any]:
         "image_extraction": configured,
         "text_extraction": configured,
         "transcription": configured,
-        "note_processing": configured,
         "ai_session_analysis": False,
         "ai_adaptation": False,
         "ai_weekly_review": False,
@@ -501,10 +404,7 @@ def capabilities() -> dict[str, Any]:
         "planner_model": settings.openai_planner_model if configured else None,
         "vision_model": settings.openai_vision_model if configured else None,
         "transcription_model": settings.openai_transcribe_model if configured else None,
-        "strava_sync_configured": strava.is_configured(),
-        "strava_sync_reason": None
-        if strava.is_configured()
-        else "Configure Strava credentials in the backend .env to enable sync.",
+        "garmin_sync_available": garmin.available(),
         "reason": None
         if configured
         else "OPENAI_API_KEY is not configured; core features still work.",
@@ -603,42 +503,6 @@ def skip_planned_session(session_id: int, db: DatabaseSession = Depends(get_db))
 def completed_sessions(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
     items = core.list_completed_sessions(db)
     return {"items": [serializers.completed_session(item) for item in items], "total": len(items)}
-
-
-@router.get("/integrations/strava/runs/inbox")
-def strava_run_inbox(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
-    items = strava.inbox(db)
-    return {"items": items, "total": len(items)}
-
-
-@router.post("/integrations/strava/sync")
-def sync_strava_runs(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
-    try:
-        result = strava.sync_runs(db)
-    except strava.StravaUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    items = strava.inbox(db)
-    return {
-        "imported": len(result.imported),
-        "restored": len(result.restored),
-        "enriched": len(result.enriched),
-        "items": items,
-        "total": len(items),
-    }
-
-
-@router.post("/integrations/strava/runs/{imported_id}/complete")
-def complete_strava_run_review(
-    imported_id: int,
-    payload: StravaRunReviewInput,
-    db: DatabaseSession = Depends(get_db),
-) -> dict[str, Any]:
-    try:
-        return strava.complete_review(db, imported_id, payload.model_dump())
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/completed-sessions", status_code=status.HTTP_201_CREATED)
@@ -750,48 +614,6 @@ def athlete_state_running(db: DatabaseSession = Depends(get_db)) -> dict[str, An
     return core.running_state(db)
 
 
-@router.post("/athlete-state/running/estimates", status_code=status.HTTP_201_CREATED)
-def create_running_estimate(
-    payload: RunningEstimateInput, db: DatabaseSession = Depends(get_db)
-) -> dict[str, Any]:
-    item = application.create_running_estimate(db, payload.model_dump())
-    return {
-        "id": item.id,
-        "value": item.estimated_10k_seconds,
-        "confidence": item.confidence.value,
-        "source": item.source_event,
-        "source_date": item.source_date.isoformat(),
-        "formula": item.formula,
-        "evidence": [item.evidence] if item.evidence else [],
-    }
-
-
-@router.post("/athlete-state/running/threshold-estimates", status_code=status.HTTP_201_CREATED)
-def create_threshold_estimate(
-    payload: ThresholdEstimateInput, db: DatabaseSession = Depends(get_db)
-) -> dict[str, Any]:
-    if (
-        payload.pace_low_seconds_per_km
-        and payload.pace_high_seconds_per_km
-        and payload.pace_low_seconds_per_km > payload.pace_high_seconds_per_km
-    ):
-        raise HTTPException(422, "pace_low_seconds_per_km cannot exceed pace_high")
-    if payload.hr_low and payload.hr_high and payload.hr_low > payload.hr_high:
-        raise HTTPException(422, "hr_low cannot exceed hr_high")
-    item = application.create_threshold_estimate(db, payload.model_dump())
-    return {
-        "id": item.id,
-        "estimate_type": item.estimate_type.value,
-        "pace_low_seconds_per_km": item.pace_low_seconds_per_km,
-        "pace_high_seconds_per_km": item.pace_high_seconds_per_km,
-        "hr_low": item.hr_low,
-        "hr_high": item.hr_high,
-        "confidence": item.confidence.value,
-        "source": item.source,
-        "measured_at": item.measured_at.isoformat(),
-    }
-
-
 @router.patch("/athlete-state/running/phase")
 def set_running_phase(payload: PhaseInput, db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
     try:
@@ -870,71 +692,140 @@ def _readiness_payloads(db: DatabaseSession) -> tuple[dict[str, Any], dict[str, 
 def today_dashboard(
     date_value: date | None = Query(None, alias="date"), db: DatabaseSession = Depends(get_db)
 ) -> dict[str, Any]:
-    day = date_value or date.today()
-    imported_runs = [item for item in strava.inbox(db) if item["date"] == day.isoformat()]
-    return {
-        "date": day.isoformat(),
-        "sessions": core.calendar_entries(db, day, day),
-        "imported_runs": imported_runs,
-    }
+    return today.dashboard(db, date_value or date.today())
 
 
-@router.get("/progress")
-def progress(range: str = "3 months", db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
-    return reporting.progress_data(db, range)
-
-
-@router.get("/training-reports/weekly", response_class=PlainTextResponse)
-def training_report_weekly(week_start: date, db: DatabaseSession = Depends(get_db)) -> str:
-    return external_workflows.weekly_report(db, week_start)
-
-
-@router.get("/training-reports/monthly", response_class=PlainTextResponse)
-def training_report_monthly(month: str, db: DatabaseSession = Depends(get_db)) -> str:
-    try:
-        month_start = date.fromisoformat(f"{month}-01")
-    except ValueError as exc:
-        raise HTTPException(422, "month must use YYYY-MM") from exc
-    return external_workflows.monthly_report(db, month_start)
-
-
-@router.get("/training-plans/template/{cadence}", response_class=PlainTextResponse)
-def training_plan_template(cadence: Literal["weekly", "monthly"]) -> str:
-    return external_workflows.plan_template(cadence.upper())
-
-
-@router.post("/training-plans/parse")
-def parse_training_plan(payload: PlanTextInput) -> dict[str, Any]:
-    return external_workflows.parse_plan(payload.markdown, payload.cadence)
-
-
-@router.post("/training-plans/import", status_code=status.HTTP_201_CREATED)
-def import_training_plan(
-    payload: PlanTextInput, db: DatabaseSession = Depends(get_db)
+@router.get("/review/calendar")
+def review_calendar(
+    start: date, end: date, db: DatabaseSession = Depends(get_db)
 ) -> dict[str, Any]:
     try:
-        return external_workflows.import_plan(db, payload.markdown, payload.cadence)
+        return review.calendar_range(db, start, end)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
-@router.get("/training-plans/monthly/current")
-def imported_monthly_training_block(
-    db: DatabaseSession = Depends(get_db),
-) -> dict[str, Any] | None:
-    return external_workflows.current_monthly_block(db)
-
-
-@router.patch("/training-plans/monthly/{block_id}")
-def edit_imported_monthly_training_block(
-    block_id: int,
-    payload: MonthlyBlockEditInput,
+@router.get("/review/trend")
+def review_trend(
+    range_key: str = Query("1m", alias="range"),
+    end: date | None = None,
     db: DatabaseSession = Depends(get_db),
 ) -> dict[str, Any]:
-    updated = external_workflows.update_monthly_block(db, block_id, payload.model_dump(mode="json"))
-    if updated is None:
-        raise HTTPException(404, "Active monthly training block not found")
-    return updated
+    try:
+        return review.trend(db, end or date.today(), range_key)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/review/zones")
+def review_zones(
+    weeks: int = Query(12, ge=1, le=104),
+    end: date | None = None,
+    db: DatabaseSession = Depends(get_db),
+) -> dict[str, Any]:
+    return performance.weekly_zones(db, end or date.today(), weeks)
+
+
+@router.get("/review/records")
+def review_records(
+    end: date | None = None, db: DatabaseSession = Depends(get_db)
+) -> dict[str, Any]:
+    return performance.records(db, end or date.today())
+
+
+class HeartRateZoneInput(InputModel):
+    lactate_threshold_hr: int | None = None
+    max_hr: int | None = None
+
+
+@router.get("/settings/heart-rate-zones")
+def heart_rate_zones(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    return performance.zone_settings(db)
+
+
+@router.put("/settings/heart-rate-zones")
+def put_heart_rate_zones(
+    payload: HeartRateZoneInput, db: DatabaseSession = Depends(get_db)
+) -> dict[str, Any]:
+    try:
+        return performance.update_zone_settings(db, payload.lactate_threshold_hr, payload.max_hr)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/completed-sessions/{session_id}/streams")
+def session_streams(session_id: int, db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    try:
+        return performance.run_streams(db, session_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/completed-sessions/{session_id}/similar")
+def session_similar(
+    session_id: int,
+    with_id: int | None = Query(None, alias="with"),
+    db: DatabaseSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return performance.similar(db, session_id, with_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class FitBackfillInput(InputModel):
+    limit: int = Field(6, ge=1, le=20)
+    skip: list[str] = Field(default_factory=list, max_length=500)
+
+
+@router.get("/integrations/garmin/fit-backfill")
+def fit_backfill_status(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
+    return garmin.fit_backfill_status(db)
+
+
+@router.post("/integrations/garmin/fit-backfill")
+def fit_backfill(
+    payload: FitBackfillInput, db: DatabaseSession = Depends(get_db)
+) -> dict[str, Any]:
+    try:
+        return garmin.backfill_fit(db, payload.limit, payload.skip)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except GarminUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/review/recovery")
+def review_recovery(
+    end: date | None = None,
+    days: int = Query(30, ge=7, le=366),
+    db: DatabaseSession = Depends(get_db),
+) -> dict[str, Any]:
+    return review.recovery_trend(db, end or date.today(), days)
+
+
+@router.get("/recovery/night")
+def recovery_night(
+    date_value: date | None = Query(None, alias="date"), db: DatabaseSession = Depends(get_db)
+) -> dict[str, Any]:
+    return review.night(db, date_value or date.today())
+
+
+@router.get("/handoff/session/{session_id}", response_class=PlainTextResponse)
+def session_handoff(session_id: int, db: DatabaseSession = Depends(get_db)) -> str:
+    try:
+        return handoff.session_handoff(db, session_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/handoff/daily", response_class=PlainTextResponse)
+def daily_handoff(
+    date_value: date | None = Query(None, alias="date"), db: DatabaseSession = Depends(get_db)
+) -> str:
+    return handoff.daily_handoff(db, date_value or date.today())
 
 
 @router.get("/adaptations")
@@ -969,71 +860,6 @@ def adaptation_decision(
     return serializers.adaptation(item, title)
 
 
-@router.get("/climbing/tb2-benchmarks")
-def tb2_benchmarks(db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
-    rows = application.list_tb2_benchmarks(db)
-    return {"items": [serializers.tb2(item) for item in rows], "total": len(rows)}
-
-
-@router.post("/climbing/tb2-benchmarks", status_code=status.HTTP_201_CREATED)
-def create_tb2_benchmark(
-    payload: TB2Input, db: DatabaseSession = Depends(get_db)
-) -> dict[str, Any]:
-    return serializers.tb2(application.create_tb2_benchmark(db, payload.model_dump()))
-
-
-@router.post("/climbing/gym-sets", status_code=status.HTTP_201_CREATED)
-def create_gym_set(payload: GymSetInput, db: DatabaseSession = Depends(get_db)) -> dict[str, Any]:
-    return serializers.gym_set(core.create_gym_set(db, payload.model_dump()))
-
-
-@router.patch("/climbing/gym-sets/{set_id}/progress")
-def patch_gym_progress(
-    set_id: int, payload: GymProgressPatch, db: DatabaseSession = Depends(get_db)
-) -> dict[str, Any]:
-    try:
-        return serializers.gym_set(core.update_gym_progress(db, set_id, payload.model_dump()))
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-
-
-@router.put("/climbing/route-benchmark")
-def save_route_benchmark(
-    payload: RouteInput, db: DatabaseSession = Depends(get_db)
-) -> dict[str, Any]:
-    item = application.create_route_benchmark(db, payload.model_dump())
-    return serializers.route_benchmark(item) or {}
-
-
-@router.get("/training-notes")
-def training_notes(
-    q: str | None = None,
-    category: NoteCategory | None = None,
-    tag: str | None = None,
-    favorite: bool | None = None,
-    db: DatabaseSession = Depends(get_db),
-) -> dict[str, Any]:
-    items = notes.list_notes(db, query=q, category=category, tag=tag, favorite=favorite)
-    return {"items": [notes.note_public(item) for item in items], "total": len(items)}
-
-
-@router.post("/training-notes", status_code=status.HTTP_201_CREATED)
-def create_training_note(
-    payload: NoteInput, db: DatabaseSession = Depends(get_db)
-) -> dict[str, Any]:
-    return notes.note_public(notes.create_note(db, payload.model_dump()))
-
-
-@router.post("/coaching-principles", status_code=status.HTTP_201_CREATED)
-def create_coaching_principle(
-    payload: CoachingPrincipleInput, db: DatabaseSession = Depends(get_db)
-) -> dict[str, Any]:
-    item = application.create_coaching_principle(db, payload.principle, payload.source_note_id)
-    return {"id": item.id, "principle": item.principle, "athlete_approved": True}
-
-
 def _ai_error(exc: AIUnavailableError) -> HTTPException:
     return HTTPException(status_code=503, detail=str(exc))
 
@@ -1044,37 +870,6 @@ def _upload_error(exc: uploads.UploadValidationError) -> HTTPException:
     if isinstance(exc, uploads.UnsupportedUploadTypeError):
         return HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc))
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
-
-
-@router.post("/ai/notes/process")
-def ai_process_note(payload: NoteProcessInput) -> dict[str, Any]:
-    try:
-        return process_training_note(payload.raw_input).model_dump(mode="json")
-    except AIUnavailableError as exc:
-        raise _ai_error(exc) from exc
-
-
-@router.post("/ai/notes/transcribe")
-async def ai_transcribe_note(
-    audio: UploadFile = File(...),
-    retain_raw: bool = Form(False),
-    db: DatabaseSession = Depends(get_db),
-) -> dict[str, str]:
-    try:
-        raw = await uploads.read_audio(audio)
-    except uploads.UploadValidationError as exc:
-        raise _upload_error(exc) from exc
-    try:
-        transcript = media.transcribe_audio(
-            db,
-            raw,
-            original_filename=audio.filename,
-            content_type=audio.content_type,
-            retain_raw=retain_raw,
-        )
-        return {"transcript": transcript}
-    except AIUnavailableError as exc:
-        raise _ai_error(exc) from exc
 
 
 @router.post("/ai/running-feedback/transcribe")
@@ -1088,7 +883,8 @@ async def ai_transcribe_running_feedback(
     except uploads.UploadValidationError as exc:
         raise _upload_error(exc) from exc
     try:
-        transcript = media.transcribe_audio(
+        transcript = await run_in_threadpool(
+            media.transcribe_audio,
             db,
             raw,
             original_filename=audio.filename,
@@ -1111,7 +907,8 @@ async def ai_transcribe_workout_input(
     except uploads.UploadValidationError as exc:
         raise _upload_error(exc) from exc
     try:
-        transcript = media.transcribe_audio(
+        transcript = await run_in_threadpool(
+            media.transcribe_audio,
             db,
             raw,
             original_filename=audio.filename,

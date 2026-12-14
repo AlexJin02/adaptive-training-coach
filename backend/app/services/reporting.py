@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
@@ -13,17 +12,6 @@ from app.ai import generate_weekly_review as generate_ai_weekly_review
 from app.config import get_settings
 from app.enums import PlanStatus, Sport
 from app.services import core, serializers
-
-RANGE_DAYS = {
-    "4 weeks": 28,
-    "4w": 28,
-    "3 months": 92,
-    "3m": 92,
-    "6 months": 183,
-    "6m": 183,
-    "1 year": 365,
-    "1y": 365,
-}
 
 PLAN_COMPARISON_FIELDS = (
     "date",
@@ -137,191 +125,6 @@ def recent_four_week_trends(db: Session, week_end: date) -> dict[str, Any]:
     }
 
 
-def progress_data(db: Session, range_name: str, today: date | None = None) -> dict[str, Any]:
-    end = today or date.today()
-    start = end - timedelta(days=RANGE_DAYS.get(range_name.lower(), 92) - 1)
-    history_sessions = [
-        item
-        for item in core.list_completed_sessions(db)
-        if start - timedelta(days=27) <= item.session_date <= end
-    ]
-    sessions = [item for item in history_sessions if start <= item.session_date <= end]
-    running_sessions = [item for item in sessions if item.sport == Sport.RUNNING]
-    climbing_sessions = [item for item in sessions if item.sport == Sport.CLIMBING]
-    climbing_weekly: dict[date, int] = defaultdict(int)
-    climbing_monthly: dict[str, int] = defaultdict(int)
-    for item in climbing_sessions:
-        climbing_weekly[item.session_date - timedelta(days=item.session_date.weekday())] += 1
-        climbing_monthly[item.session_date.strftime("%Y-%m")] += 1
-    monthly: dict[str, float] = defaultdict(float)
-    daily: dict[date, float] = defaultdict(float)
-    for item in history_sessions:
-        if item.running and item.running.distance_km is not None:
-            daily[item.session_date] += item.running.distance_km
-            if item.session_date >= start:
-                monthly[item.session_date.strftime("%Y-%m")] += item.running.distance_km
-    monthly_series = [
-        {"date": f"{month}-01", "value": round(value, 2), "label": month}
-        for month, value in sorted(monthly.items())
-    ]
-    rolling_series: list[dict[str, Any]] = []
-    weekly_mileage: list[dict[str, Any]] = []
-    cursor = start
-    while cursor <= end:
-        seven = sum(
-            value for day, value in daily.items() if cursor - timedelta(days=6) <= day <= cursor
-        )
-        twenty_eight = sum(
-            value for day, value in daily.items() if cursor - timedelta(days=27) <= day <= cursor
-        )
-        rolling_series.append(
-            {
-                "date": cursor.isoformat(),
-                "value": round(seven, 2),
-                "secondary": round(twenty_eight / 4, 2),
-            }
-        )
-        weekly_mileage.append(
-            {"date": cursor.isoformat(), "value": round(seven, 2), "label": "7-day total"}
-        )
-        cursor += timedelta(days=7)
-    strava_rows = list(
-        db.scalars(
-            select(models.ImportedRunningActivity)
-            .where(
-                models.ImportedRunningActivity.provider == "STRAVA",
-                models.ImportedRunningActivity.activity_date.between(start, end),
-                models.ImportedRunningActivity.needs_review.is_(False),
-                models.ImportedRunningActivity.completed_session_id.is_not(None),
-            )
-            .order_by(models.ImportedRunningActivity.activity_date)
-        )
-    )
-    completed_by_id = {item.id: item for item in running_sessions}
-    strava_by_completed_id = {
-        item.completed_session_id: item
-        for item in strava_rows
-        if item.completed_session_id in completed_by_id
-    }
-    tb2_rows = list(
-        db.scalars(
-            select(models.TB2Benchmark)
-            .where(models.TB2Benchmark.benchmark_date.between(start, end))
-            .order_by(models.TB2Benchmark.benchmark_date)
-        )
-    )
-    gym_rows = list(
-        db.scalars(
-            select(models.GymSet)
-            .options(selectinload(models.GymSet.colours))
-            .where(
-                models.GymSet.start_date <= end,
-                (models.GymSet.end_date.is_(None)) | (models.GymSet.end_date >= start),
-            )
-            .order_by(models.GymSet.start_date)
-        )
-    )
-    comparable_easy = [
-        item
-        for item in sessions
-        if item.sport == Sport.RUNNING
-        and item.workout_type.lower() in {"easy", "recovery"}
-        and item.running
-        and item.running.average_hr is not None
-        and item.running.average_pace_seconds_per_km is not None
-    ]
-    if comparable_easy:
-        sorted_hr = sorted(item.running.average_hr for item in comparable_easy if item.running)
-        median_hr = sorted_hr[len(sorted_hr) // 2]
-        efficiency = [
-            {
-                "date": item.session_date.isoformat(),
-                "value": item.running.average_pace_seconds_per_km,
-                "secondary": item.running.average_hr,
-                "label": ("Strava" if item.id in strava_by_completed_id else "Workout Log"),
-                "heart_rate_band": f"{median_hr - 3}–{median_hr + 3} bpm",
-            }
-            for item in comparable_easy
-            if item.running and abs(item.running.average_hr - median_hr) <= 3
-        ]
-    else:
-        efficiency = []
-        median_hr = None
-    return {
-        "running": {
-            "monthly_mileage": monthly_series,
-            "weekly_mileage": weekly_mileage,
-            "rolling_volume": rolling_series,
-            "run_frequency": len(running_sessions),
-            "sessions_by_type": [
-                {"label": workout_type, "value": count}
-                for workout_type, count in sorted(
-                    defaultdict(
-                        int,
-                        {
-                            workout_type: sum(
-                                item.workout_type == workout_type for item in running_sessions
-                            )
-                            for workout_type in ("EASY", "LONG_RUN", "QUALITY", "RACE")
-                        },
-                    ).items()
-                )
-            ],
-            "easy_efficiency": efficiency if len(efficiency) >= 3 else [],
-            "easy_efficiency_band": (
-                f"{median_hr - 3}–{median_hr + 3} bpm"
-                if median_hr is not None and len(efficiency) >= 3
-                else None
-            ),
-            "easy_efficiency_warning": (
-                f"Only easy runs with average heart rate between {median_hr - 3} and "
-                f"{median_hr + 3} bpm are compared. Lower pace time means faster running. "
-                "Weather, terrain and workout conditions may still differ."
-                if median_hr is not None and len(efficiency) >= 3
-                else "Not enough comparable easy-HR data."
-            ),
-        },
-        "climbing": {
-            "tb2_benchmarks": [serializers.tb2(item) for item in tb2_rows],
-            "gym_sets": [serializers.gym_set(item) for item in gym_rows],
-            "session_count": len(climbing_sessions),
-            "total_duration_minutes": round(
-                sum(item.duration_minutes for item in climbing_sessions), 1
-            ),
-            "weekly_sessions": [
-                {"date": week.isoformat(), "value": count, "label": "Sessions"}
-                for week, count in sorted(climbing_weekly.items())
-            ],
-            "monthly_sessions": [
-                {"date": f"{month}-01", "value": count, "label": month}
-                for month, count in sorted(climbing_monthly.items())
-            ],
-            "sessions_by_type": [
-                {
-                    "label": workout_type,
-                    "value": sum(item.workout_type == workout_type for item in climbing_sessions),
-                }
-                for workout_type in ("BOULDERING", "SPORT_CLIMBING", "BOARD")
-            ],
-            "grade_attempts": _climbing_grade_distribution(climbing_sessions, sends=False),
-            "grade_sends": _climbing_grade_distribution(climbing_sessions, sends=True),
-        },
-    }
-
-
-def _climbing_grade_distribution(
-    sessions: list[models.CompletedSession], *, sends: bool
-) -> list[dict[str, Any]]:
-    totals: dict[str, int] = defaultdict(int)
-    for item in sessions:
-        if item.climbing is None:
-            continue
-        for attempt in item.climbing.attempts:
-            label = attempt.grade or attempt.problem or "Unspecified"
-            totals[label] += attempt.send_count if sends else attempt.attempts
-    return [{"label": label, "value": value} for label, value in sorted(totals.items())]
-
-
 def build_running_subjective_feedback_summary(
     sessions: list[models.CompletedSession], *, max_chars: int = 240
 ) -> list[dict[str, Any]]:
@@ -422,17 +225,6 @@ def generate_weekly_review(
         running.append(
             f"Pace/HR evidence available for {len(paced_runs)} runs; compare like conditions only."
         )
-    lt2 = db.scalar(
-        select(models.ThresholdEstimate)
-        .where(
-            models.ThresholdEstimate.estimate_type == "LT2",
-            models.ThresholdEstimate.measured_at <= week_end,
-        )
-        .order_by(models.ThresholdEstimate.measured_at.desc())
-        .limit(1)
-    )
-    if lt2:
-        running.append(f"Latest LT2 evidence: {lt2.source} ({lt2.confidence.value}).")
     climbing = [
         f"Climbing time: {climbing_minutes:.0f} min",
         f"Hard attempts: {hard_attempts}",
@@ -444,35 +236,6 @@ def generate_weekly_review(
     ]
     if hardest:
         climbing.append(f"Hardest logged sends: {', '.join(sorted(set(hardest)))}")
-    tb2 = db.scalar(
-        select(models.TB2Benchmark)
-        .where(models.TB2Benchmark.benchmark_date.between(week_start, week_end))
-        .order_by(models.TB2Benchmark.benchmark_date.desc())
-        .limit(1)
-    )
-    if tb2:
-        climbing.append(f"TB2 benchmark at {tb2.angle_degrees}°: verified {tb2.verified_grade}.")
-    gym = db.scalar(
-        select(models.GymSet)
-        .options(selectinload(models.GymSet.colours))
-        .where(
-            models.GymSet.start_date <= week_end,
-            (models.GymSet.end_date.is_(None)) | (models.GymSet.end_date >= week_end),
-        )
-        .order_by(models.GymSet.start_date.desc())
-        .limit(1)
-    )
-    if gym:
-        hardest_colour = max(
-            (row for row in gym.colours if row.sent_count > 0),
-            key=lambda row: row.ordinal,
-            default=None,
-        )
-        if hardest_colour:
-            climbing.append(
-                f"Gym set at week end hardest colour: {hardest_colour.colour} "
-                f"({hardest_colour.sent_count} sends)."
-            )
     checkins = list(
         db.scalars(
             select(models.RecoveryCheckin)

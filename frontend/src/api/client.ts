@@ -1,28 +1,35 @@
 import type {
+  StrideCheck,
+  FitBackfillResult,
+  FitBackfillStatus,
+  PersonalRecords,
+  RunStreams,
+  SimilarRuns,
+  WeeklyZones,
+  ZoneSettings,
   AdaptationProposal,
   ApiCapabilities,
   AppSettings,
   ApiList,
   AthleteProfile,
-  CalendarEntry,
   ClimbingState,
   CompletedSession,
   FatigueValue,
   Goal,
-  GymSet,
-  ImportedRunningActivity,
-  MonthlyPlanContent,
-  MonthlyTrainingBlock,
-  PlannedSession,
-  PlanParsePreview,
+  GarminActivity,
+  GarminDataStatus,
+  GarminSyncRun,
   ReviewPlanProposal,
-  ProgressData,
   ReadinessSummary,
   RecoveryCheckIn,
   RunningState,
-  TB2Benchmark,
   TodayDashboard,
-  TrainingNote,
+  SessionGarminSync,
+  CalendarRange,
+  TrainingTrend,
+  TrendRange,
+  RecoveryTrend,
+  NightDetail,
   WeeklyReview,
   WorkoutExtraction,
 } from '../types'
@@ -31,9 +38,9 @@ import type {
 // Only Vite development may point directly at the local backend.
 const API_BASE = (import.meta.env.PROD ? '/api/v1' : import.meta.env.VITE_API_BASE_URL ?? '/api/v1').replace(/\/$/, '')
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
-const EXTERNAL_SYNC_REQUEST_TIMEOUT_MS = 60_000
+const EXTERNAL_SYNC_REQUEST_TIMEOUT_MS = 600_000
 const WORKOUT_EXTRACTION_REQUEST_TIMEOUT_MS = 70_000
-const TRANSCRIPTION_REQUEST_TIMEOUT_MS = 90_000
+const TRANSCRIPTION_REQUEST_TIMEOUT_MS = 120_000
 const AI_PLANNING_REQUEST_TIMEOUT_MS = 130_000
 
 function audioUploadFilename(file: Blob, stem: string): string {
@@ -110,6 +117,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = DEFA
   } catch (error) {
     if (error instanceof ApiError) throw error
     if (error instanceof DOMException && error.name === 'AbortError') throw new ApiError('The request timed out. Your unsaved input is still here.')
+    if (error instanceof TypeError) throw new ApiError('Cannot reach the training app. Check that it is running on your Mac, then retry. Your saved data is unchanged.')
     throw new ApiError(error instanceof Error ? error.message : 'Unable to reach the local server.')
   } finally {
     window.clearTimeout(timeout)
@@ -132,8 +140,22 @@ const json = (body: unknown): string => JSON.stringify(body)
 
 export const api = {
   capabilities: () => request<ApiCapabilities>('/capabilities'),
+  dailyHandoff: (date: string) => requestText(`/handoff/daily?date=${encodeURIComponent(date)}`),
+  sessionHandoff: (id: string | number) => requestText(`/handoff/session/${encodeURIComponent(String(id))}`),
+  syncSessionWithGarmin: (id: string | number) => request<SessionGarminSync>(`/completed-sessions/${encodeURIComponent(String(id))}/garmin-sync`, { method: 'POST', body: '{}' }, EXTERNAL_SYNC_REQUEST_TIMEOUT_MS),
+  reviewCalendar: (start: string, end: string) => request<CalendarRange>(`/review/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
+  reviewTrend: (range: TrendRange, end: string) => request<TrainingTrend>(`/review/trend?range=${range}&end=${encodeURIComponent(end)}`),
+  reviewZones: (weeks: number, end: string) => request<WeeklyZones>(`/review/zones?weeks=${weeks}&end=${encodeURIComponent(end)}`),
+  reviewRecords: (end: string) => request<PersonalRecords>(`/review/records?end=${encodeURIComponent(end)}`),
+  zoneSettings: () => request<ZoneSettings>('/settings/heart-rate-zones'),
+  saveZoneSettings: (values: { lactate_threshold_hr: number | null; max_hr: number | null }) => request<ZoneSettings>('/settings/heart-rate-zones', { method: 'PUT', body: JSON.stringify(values) }),
+  runStreams: (id: number) => request<RunStreams>(`/completed-sessions/${id}/streams`),
+  similarRuns: (id: number, withId?: number) => request<SimilarRuns>(`/completed-sessions/${id}/similar${withId ? `?with=${withId}` : ''}`),
+  fitBackfillStatus: () => request<FitBackfillStatus>('/integrations/garmin/fit-backfill'),
+  fitBackfill: (skip: string[]) => request<FitBackfillResult>('/integrations/garmin/fit-backfill', { method: 'POST', body: JSON.stringify({ limit: 6, skip }) }, EXTERNAL_SYNC_REQUEST_TIMEOUT_MS),
+  recoveryTrend: (end: string, days: number) => request<RecoveryTrend>(`/review/recovery?end=${encodeURIComponent(end)}&days=${days}`),
+  recoveryNight: (date: string) => request<NightDetail>(`/recovery/night?date=${encodeURIComponent(date)}`),
   today: (date?: string) => request<TodayDashboard>(`/today${date ? `?date=${encodeURIComponent(date)}` : ''}`),
-  calendar: (start: string, end: string) => request<ApiList<CalendarEntry>>(`/calendar?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
   profile: () => request<AthleteProfile>('/athlete/profile'),
   saveProfile: (body: Partial<AthleteProfile>) => request<AthleteProfile>('/athlete/profile', { method: 'PATCH', body: json(body) }),
   goals: () => request<ApiList<Goal>>('/goals'),
@@ -142,47 +164,20 @@ export const api = {
   climbingState: () => request<ClimbingState>('/athlete-state/climbing'),
   setRunningPhase: (phase: string) => request<RunningState>('/athlete-state/running/phase', { method: 'PATCH', body: json({ phase }) }),
   setClimbingPhase: (phase: string) => request<ClimbingState>('/athlete-state/climbing/phase', { method: 'PATCH', body: json({ phase }) }),
-  plannedSessions: (start?: string, end?: string) => request<ApiList<PlannedSession>>(`/planned-sessions${start && end ? `?start=${start}&end=${end}` : ''}`),
-  createPlannedSession: (body: Partial<PlannedSession>) => request<PlannedSession>('/planned-sessions', { method: 'POST', body: json(body) }),
-  updatePlannedSession: (id: string | number, body: Partial<PlannedSession>) => request<PlannedSession>(`/planned-sessions/${id}`, { method: 'PATCH', body: json(body) }),
-  deletePlannedSession: (id: string | number) => request<{ deleted: boolean; id: number }>(`/planned-sessions/${id}`, { method: 'DELETE' }),
-  skipPlannedSession: (id: string | number) => request<{ session: PlannedSession; adaptations: AdaptationProposal[] }>(`/planned-sessions/${id}/skip`, { method: 'POST', body: '{}' }),
+  garminStatus: () => request<GarminDataStatus>('/integrations/garmin/status'),
+  garminRunInbox: () => request<ApiList<GarminActivity>>('/integrations/garmin/runs/inbox'),
+  syncGarmin: (range: { start?: string; end?: string } = {}) => request<GarminSyncRun>('/integrations/garmin/sync', { method: 'POST', body: json(range) }, EXTERNAL_SYNC_REQUEST_TIMEOUT_MS),
+  reviewGarminRun: (id: number, body: { session_type?: string; rpe?: number | null; completed_session_id?: number; title?: string | null; notes?: string | null; subjective_feedback_text?: string | null; subjective_feedback_source?: 'VOICE' | 'TEXT' | 'NONE'; stride_check?: StrideCheck | null }) => request<CompletedSession>(`/integrations/garmin/runs/${id}/review`, { method: 'POST', body: json(body) }),
   completedSessions: () => request<ApiList<CompletedSession>>('/completed-sessions'),
-  stravaRunInbox: () => request<ApiList<ImportedRunningActivity>>('/integrations/strava/runs/inbox'),
-  syncStravaRuns: () => request<ApiList<ImportedRunningActivity> & { imported: number; restored: number; enriched: number }>('/integrations/strava/sync', { method: 'POST', body: '{}' }, EXTERNAL_SYNC_REQUEST_TIMEOUT_MS),
-  completeStravaRun: (id: string | number, body: { session_type: string; title?: string; rpe: number; subjective_feedback_text?: string | null; subjective_feedback_source?: 'VOICE' | 'TEXT' | 'NONE' }) => request<CompletedSession>(`/integrations/strava/runs/${id}/complete`, { method: 'POST', body: json(body) }),
   createCompletedSession: (body: Record<string, unknown>) => request<Record<string, unknown>>('/completed-sessions', { method: 'POST', body: json(body) }),
   updateCompletedSession: (id: string | number, body: Record<string, unknown>) => request<CompletedSession>(`/completed-sessions/${id}`, { method: 'PATCH', body: json(body) }),
   deleteCompletedSession: (id: string | number) => request<{ deleted: boolean; id: number }>(`/completed-sessions/${id}`, { method: 'DELETE' }),
   fatigue: () => request<ApiList<FatigueValue>>('/load-readiness/fatigue'),
   readiness: () => request<ApiList<ReadinessSummary>>('/load-readiness/readiness'),
   saveRecoveryCheckIn: (body: RecoveryCheckIn) => request<RecoveryCheckIn>('/recovery-checkins', { method: 'POST', body: json(body) }),
-  progress: (range: string) => request<ProgressData>(`/progress?range=${encodeURIComponent(range)}`),
-  weeklyReport: (weekStart: string) => requestText(`/training-reports/weekly?week_start=${encodeURIComponent(weekStart)}`),
-  monthlyReport: (month: string) => requestText(`/training-reports/monthly?month=${encodeURIComponent(month)}`),
-  planTemplate: (cadence: 'weekly' | 'monthly') => requestText(`/training-plans/template/${cadence}`),
-  parsePlan: (cadence: 'WEEKLY' | 'MONTHLY', markdown: string) => request<PlanParsePreview>('/training-plans/parse', { method: 'POST', body: json({ cadence, markdown }) }),
-  importPlan: (cadence: 'WEEKLY' | 'MONTHLY', markdown: string) => request<PlanParsePreview>('/training-plans/import', { method: 'POST', body: json({ cadence, markdown }) }),
-  currentMonthlyBlock: () => request<MonthlyTrainingBlock | null>('/training-plans/monthly/current'),
-  updateMonthlyBlock: (id: number, content: Omit<MonthlyPlanContent, 'month' | 'raw_plan_text'>) => request<MonthlyTrainingBlock>(`/training-plans/monthly/${id}`, { method: 'PATCH', body: json(content) }),
   adaptations: () => request<ApiList<AdaptationProposal>>('/adaptations'),
   proposeAdaptation: () => request<ApiList<AdaptationProposal>>('/adaptations/propose', { method: 'POST', body: '{}' }, AI_PLANNING_REQUEST_TIMEOUT_MS),
   decideAdaptation: (id: string | number, decision: 'ACCEPT' | 'REJECT', proposedPlan?: Record<string, unknown> | string) => request<AdaptationProposal>(`/adaptations/${id}/decision`, { method: 'POST', body: json({ decision, proposed_plan: proposedPlan }) }),
-  tb2Benchmarks: () => request<ApiList<TB2Benchmark>>('/climbing/tb2-benchmarks'),
-  createTb2Benchmark: (body: Partial<TB2Benchmark>) => request<TB2Benchmark>('/climbing/tb2-benchmarks', { method: 'POST', body: json(body) }),
-  createGymSet: (body: Partial<GymSet>) => request<GymSet>('/climbing/gym-sets', { method: 'POST', body: json(body) }),
-  updateGymProgress: (setId: string | number, body: Record<string, unknown>) => request<GymSet>(`/climbing/gym-sets/${setId}/progress`, { method: 'PATCH', body: json(body) }),
-  saveRouteBenchmark: (body: Record<string, unknown>) => request<Record<string, unknown>>('/climbing/route-benchmark', { method: 'PUT', body: json(body) }),
-  notes: (query = '') => request<ApiList<TrainingNote>>(`/training-notes${query ? `?${query}` : ''}`),
-  createNote: (body: Partial<TrainingNote>) => request<TrainingNote>('/training-notes', { method: 'POST', body: json(body) }),
-  createCoachingPrinciple: (body: { principle: string; source_note_id: string | number }) => request<Record<string, unknown>>('/coaching-principles', { method: 'POST', body: json(body) }),
-  processNote: (body: Record<string, unknown>) => request<Partial<TrainingNote>>('/ai/notes/process', { method: 'POST', body: json(body) }, WORKOUT_EXTRACTION_REQUEST_TIMEOUT_MS),
-  transcribeNote: (file: Blob, retain = false) => {
-    const data = new FormData()
-    data.append('audio', file, audioUploadFilename(file, 'training-note'))
-    data.append('retain_raw', String(retain))
-    return request<{ transcript: string }>('/ai/notes/transcribe', { method: 'POST', body: data }, TRANSCRIPTION_REQUEST_TIMEOUT_MS)
-  },
   transcribeRunningFeedback: (file: Blob) => {
     const data = new FormData()
     data.append('audio', file, audioUploadFilename(file, 'running-feedback'))

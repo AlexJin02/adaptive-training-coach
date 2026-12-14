@@ -258,6 +258,8 @@ def _apply_known_legacy_upgrade(connection: sa.Connection) -> None:
             )
 
     for table in ("running_fitness_estimates", "threshold_estimates"):
+        if table not in inspect(connection).get_table_names():
+            continue
         columns = {column["name"] for column in inspect(connection).get_columns(table)}
         if "is_demo" not in columns:
             operations.add_column(

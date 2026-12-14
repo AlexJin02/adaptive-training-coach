@@ -87,17 +87,6 @@ export function BarChart({ data, label, formatValue = (value) => formatNumber(va
   </svg></div>
 }
 
-export function GradePyramid({ rows, mode = 'absolute' }: { rows: { label: string; value: number; available?: number | null; colour?: string }[]; mode?: 'absolute' | 'percent' }): React.JSX.Element {
-  const values = rows.map((row) => mode === 'percent' && row.available ? (row.value / row.available) * 100 : row.value)
-  const max = Math.max(...values, 1)
-  return <div className="grade-pyramid" role="img" aria-label={`Gym set ${mode === 'percent' ? 'completion percentages' : 'send counts'}`}>
-    {rows.map((row, index) => {
-      const value = values[index] ?? 0
-      return <div className="pyramid-row" key={row.label}><span>{row.label}</span><div className="pyramid-track"><i style={{ width: `${(value / max) * 100}%`, background: row.colour }} /></div><strong>{mode === 'percent' ? `${Math.round(value)}%` : row.available ? `${row.value}/${row.available}` : row.value}</strong></div>
-    })}
-  </div>
-}
-
 export function Donut({ value, total, label, detail }: { value: number; total: number; label: string; detail: string }): React.JSX.Element {
   const percent = total ? Math.min(100, Math.max(0, (value / total) * 100)) : 0
   return <div className="donut" style={{ '--donut-value': `${percent * 3.6}deg` } as React.CSSProperties}><div><strong>{Math.round(percent)}%</strong><span>{detail}</span></div><p>{label}</p></div>

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from calendar import monthrange
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -15,7 +16,6 @@ from app.enums import (
     AdaptationDecision,
     AdaptationSource,
     ClimbingPhase,
-    EstimateType,
     GoalType,
     PlanStatus,
     ReadinessLabel,
@@ -33,7 +33,6 @@ from app.training_engine.adaptation import (
     propose_adaptations,
 )
 from app.training_engine.config import (
-    GYM_COLOUR_ORDINALS,
     HALF_LIFE_HOURS,
     NO_LATE_DETERIORATION_PACE_FRACTION,
     QUALITY_HR_STABILITY_MAX_BPM,
@@ -68,6 +67,16 @@ def engine_configuration(db: Session) -> dict[str, Any]:
         **(stored_half_lives if isinstance(stored_half_lives, dict) else {}),
     }
     return config
+
+
+def check_storage(db: Session) -> None:
+    # A constant SELECT can succeed even when SQLite cannot open the database file.
+    url = db.get_bind().url
+    if url.get_backend_name() == "sqlite" and url.database not in (None, "", ":memory:"):
+        # Pooled connections can remain readable after access to the directory is lost.
+        with Path(url.database).open("rb") as database:
+            database.read(1)
+    db.scalar(select(models.AthleteProfile.id).limit(1))
 
 
 def initialize_defaults(db: Session) -> models.AthleteProfile:
@@ -189,7 +198,12 @@ def create_planned_session(db: Session, values: dict[str, Any]) -> models.Planne
 
 
 def update_planned_session(
-    db: Session, item: models.PlannedSession, values: dict[str, Any], reason: str
+    db: Session,
+    item: models.PlannedSession,
+    values: dict[str, Any],
+    reason: str,
+    *,
+    commit: bool = True,
 ) -> models.PlannedSession:
     item.version += 1
     mapping = {
@@ -225,8 +239,9 @@ def update_planned_session(
             reason=reason,
         )
     )
-    db.commit()
-    db.refresh(item)
+    if commit:
+        db.commit()
+        db.refresh(item)
     return item
 
 
@@ -496,6 +511,7 @@ def get_completed_session(db: Session, session_id: int) -> models.CompletedSessi
         select(models.CompletedSession)
         .options(
             selectinload(models.CompletedSession.running),
+            selectinload(models.CompletedSession.garmin_activity),
             selectinload(models.CompletedSession.climbing).selectinload(
                 models.ClimbingSessionDetail.attempts
             ),
@@ -515,6 +531,7 @@ def get_completed_session(db: Session, session_id: int) -> models.CompletedSessi
 def list_completed_sessions(db: Session) -> list[models.CompletedSession]:
     query = select(models.CompletedSession).options(
         selectinload(models.CompletedSession.running),
+        selectinload(models.CompletedSession.garmin_activity),
         selectinload(models.CompletedSession.climbing),
         selectinload(models.CompletedSession.strength),
         selectinload(models.CompletedSession.domain_stresses),
@@ -528,6 +545,11 @@ def list_completed_sessions(db: Session) -> list[models.CompletedSession]:
 def delete_completed_session(db: Session, session_id: int) -> int:
     item = get_completed_session(db, session_id)
     planned_session_id = item.planned_session_id
+    if item.garmin_activity:
+        item.garmin_activity.excluded_at = datetime.now(UTC)
+        item.garmin_activity.needs_review = False
+        item.garmin_activity.link_status = "EXCLUDED"
+        item.garmin_activity.completed_session_id = None
     events = list(
         db.scalars(
             select(models.AdaptationEvent).where(
@@ -851,35 +873,6 @@ def running_state(db: Session, today: date | None = None) -> dict[str, Any]:
     profile = get_profile(db)
     month_start, month_end = _month_bounds(day)
     previous_start, previous_end = _previous_month(day)
-    recent_actual = db.scalar(
-        select(models.RunningFitnessEstimate)
-        .where(
-            models.RunningFitnessEstimate.formula == "ACTUAL_10K",
-            models.RunningFitnessEstimate.source_date >= day - timedelta(days=90),
-        )
-        .order_by(models.RunningFitnessEstimate.source_date.desc())
-        .limit(1)
-    )
-    estimate = recent_actual or db.scalar(
-        select(models.RunningFitnessEstimate)
-        .order_by(
-            models.RunningFitnessEstimate.source_date.desc().nullslast(),
-            models.RunningFitnessEstimate.id.desc(),
-        )
-        .limit(1)
-    )
-    lt1 = db.scalar(
-        select(models.ThresholdEstimate)
-        .where(models.ThresholdEstimate.estimate_type == EstimateType.LT1)
-        .order_by(models.ThresholdEstimate.measured_at.desc())
-        .limit(1)
-    )
-    lt2 = db.scalar(
-        select(models.ThresholdEstimate)
-        .where(models.ThresholdEstimate.estimate_type == EstimateType.LT2)
-        .order_by(models.ThresholdEstimate.measured_at.desc())
-        .limit(1)
-    )
     rolling_28 = _running_distance_between(db, day - timedelta(days=27), day)
     recent_start = day - timedelta(days=27)
     recent_sessions = [
@@ -939,27 +932,6 @@ def running_state(db: Session, today: date | None = None) -> dict[str, Any]:
         "rolling_7d_km": _running_distance_between(db, day - timedelta(days=6), day),
         "rolling_28d_km": rolling_28,
         "rolling_28d_weekly_average_km": rolling_28 / 4.0,
-        "estimated_10k": {
-            "value": estimate.estimated_10k_seconds if estimate else None,
-            "confidence": estimate.confidence.value if estimate else None,
-            "source": estimate.source_event if estimate else "Not enough data",
-            "source_date": estimate.source_date.isoformat()
-            if estimate and estimate.source_date
-            else None,
-            "formula": estimate.formula if estimate else None,
-            "evidence": [estimate.evidence] if estimate and estimate.evidence else [],
-        },
-        "lt1_pace_range": (
-            [lt1.pace_low_seconds_per_km, lt1.pace_high_seconds_per_km] if lt1 else None
-        ),
-        "lt1_hr_range": [lt1.hr_low, lt1.hr_high] if lt1 else None,
-        "lt1_confidence": lt1.confidence.value if lt1 else None,
-        "lt1_source": lt1.source if lt1 else None,
-        "lt2_pace_seconds_per_km": lt2.pace_low_seconds_per_km if lt2 else None,
-        "lt2_hr": lt2.hr_low if lt2 else None,
-        "lt2_confidence": lt2.confidence.value if lt2 else None,
-        "lt2_source": lt2.source if lt2 else None,
-        "lt2_updated_at": lt2.measured_at.isoformat() if lt2 else None,
         "phase": profile.running_phase.value,
         "current_capacity_km": rolling_28 / 4.0,
         "current_block_min_km": progression.target_min_km,
@@ -980,120 +952,13 @@ def running_state(db: Session, today: date | None = None) -> dict[str, Any]:
     }
 
 
-def create_gym_set(db: Session, values: dict[str, Any]) -> models.GymSet:
-    gym = values["gym"]
-    start_date = values["start_date"]
-    active = db.scalar(
-        select(models.GymSet).where(
-            models.GymSet.athlete_id == 1,
-            models.GymSet.gym == gym,
-            models.GymSet.is_active.is_(True),
-        )
-    )
-    if active:
-        active.is_active = False
-        active.end_date = start_date - timedelta(days=1)
-    item = models.GymSet(
-        athlete_id=1,
-        gym=gym,
-        start_date=start_date,
-        notes=values.get("notes") or "",
-        is_active=True,
-        is_demo=bool(values.get("is_demo", False)),
-    )
-    incoming = {row["colour"]: row for row in values.get("progress") or []}
-    available = values.get("available_counts") or {}
-    for colour, ordinal in GYM_COLOUR_ORDINALS.items():
-        row = incoming.get(colour, {})
-        sent_count, available_count = _validate_gym_counts(
-            row.get("sent_count", 0), row.get("available_problem_count", available.get(colour))
-        )
-        item.colours.append(
-            models.GymSetColourProgress(
-                colour=colour,
-                ordinal=ordinal,
-                sent_count=sent_count,
-                available_problem_count=available_count,
-            )
-        )
-    db.add(item)
-    db.commit()
-    return get_gym_set(db, item.id)
-
-
-def get_gym_set(db: Session, set_id: int) -> models.GymSet:
-    item = db.scalar(
-        select(models.GymSet)
-        .options(selectinload(models.GymSet.colours))
-        .where(models.GymSet.id == set_id)
-    )
-    if item is None:
-        raise LookupError("gym set not found")
-    return item
-
-
-def _validate_gym_counts(sent: Any, available: Any) -> tuple[int, int | None]:
-    sent_count = int(sent)
-    available_count = int(available) if available is not None else None
-    if sent_count < 0 or (available_count is not None and available_count < 0):
-        raise ValueError("Gym progress counts cannot be negative")
-    if available_count is not None and sent_count > available_count:
-        raise ValueError("sent_count cannot exceed available_problem_count")
-    return sent_count, available_count
-
-
-def update_gym_progress(db: Session, set_id: int, values: dict[str, Any]) -> models.GymSet:
-    item = get_gym_set(db, set_id)
-    rows = values.get("progress") if isinstance(values, dict) else values
-    if rows is None and "colour" in values:
-        rows = [values]
-    by_colour = {row.colour: row for row in item.colours}
-    for payload in rows or []:
-        row = by_colour.get(payload.get("colour"))
-        if row:
-            sent_count, available_count = _validate_gym_counts(
-                payload.get("sent_count", row.sent_count),
-                payload.get("available_problem_count", row.available_problem_count),
-            )
-            row.sent_count = sent_count
-            row.available_problem_count = available_count
-    db.commit()
-    return get_gym_set(db, set_id)
-
-
-def climbing_state(db: Session) -> dict[str, Any]:
-    profile = get_profile(db)
-    tb2_item = db.scalar(
-        select(models.TB2Benchmark)
-        .order_by(models.TB2Benchmark.benchmark_date.desc(), models.TB2Benchmark.id.desc())
-        .limit(1)
-    )
-    gym = db.scalar(
-        select(models.GymSet)
-        .options(selectinload(models.GymSet.colours))
-        .where(models.GymSet.is_active.is_(True))
-        .order_by(models.GymSet.start_date.desc())
-        .limit(1)
-    )
-    route = db.scalar(
-        select(models.RouteBenchmark)
-        .order_by(models.RouteBenchmark.benchmark_date.desc(), models.RouteBenchmark.id.desc())
-        .limit(1)
-    )
-    return {
-        "phase": profile.climbing_phase.value,
-        "latest_tb2": serializers.tb2(tb2_item) if tb2_item else None,
-        "current_gym_set": serializers.gym_set(gym) if gym else None,
-        "route_benchmark": serializers.route_benchmark(route),
-    }
-
-
 def create_adaptation_proposals(db: Session) -> list[models.AdaptationEvent]:
     trigger = db.scalar(
         select(models.CompletedSession)
         .options(
             selectinload(models.CompletedSession.domain_stresses),
             selectinload(models.CompletedSession.running),
+            selectinload(models.CompletedSession.garmin_activity),
         )
         .order_by(models.CompletedSession.session_date.desc(), models.CompletedSession.id.desc())
         .limit(1)
@@ -1281,21 +1146,6 @@ def create_adaptation_proposals(db: Session) -> list[models.AdaptationEvent]:
         if get_settings().openai_api_key:
             from app.ai import AIUnavailableError, propose_plan_adaptation
 
-            principles = list(
-                db.scalars(
-                    select(models.CoachingPrinciple).where(
-                        models.CoachingPrinciple.is_active.is_(True),
-                        models.CoachingPrinciple.athlete_approved.is_(True),
-                    )
-                )
-            )
-            approved_notes = list(
-                db.scalars(
-                    select(models.TrainingNote).where(
-                        models.TrainingNote.use_for_coaching.is_(True)
-                    )
-                )
-            )
             recent_rows = [
                 item
                 for item in list_completed_sessions(db)
@@ -1326,13 +1176,6 @@ def create_adaptation_proposals(db: Session) -> list[models.AdaptationEvent]:
                             "evidence": list(proposal.evidence),
                             "proposed_changes": proposal.proposed_changes,
                         },
-                        "approved_coaching_principles": [
-                            *[item.principle for item in principles],
-                            *[
-                                f"Approved note — {item.title}: {item.summary or item.cleaned_note}"
-                                for item in approved_notes
-                            ],
-                        ],
                     }
                 )
                 # AI may explain a deterministic proposal, but cannot change its bounded action/diff.
@@ -1636,3 +1479,7 @@ def calendar_entries(db: Session, start: date, end: date) -> list[dict[str, Any]
             }
         )
     return sorted(entries, key=lambda row: (row["date"], row["id"]))
+
+
+def climbing_state(db: Session) -> dict[str, Any]:
+    return {"phase": get_profile(db).climbing_phase.value}

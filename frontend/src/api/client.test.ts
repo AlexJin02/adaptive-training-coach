@@ -7,6 +7,11 @@ describe('API request timeouts', () => {
     vi.unstubAllGlobals()
   })
 
+  it('explains how to recover when the Mac training server is unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Load failed')))
+    await expect(api.today()).rejects.toThrow('Cannot reach the training app. Check that it is running on your Mac, then retry. Your saved data is unchanged.')
+  })
+
   it('allows mobile audio transcription to finish after the default request timeout', async () => {
     vi.useFakeTimers()
     const requestSignals: AbortSignal[] = []

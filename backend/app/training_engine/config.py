@@ -155,13 +155,3 @@ MAJOR_INTERVAL_COMPLETION_FRACTION = 0.75
 LONG_RUN_MAX_INCREASE_FRACTION = 0.10
 VOLUME_REDUCTION_FRACTION = 0.30
 INTENSITY_REDUCTION_FRACTION = 0.05
-
-GYM_COLOUR_ORDINALS = {
-    "Yellow": 1,
-    "Green": 2,
-    "Purple": 3,
-    "Grey": 4,
-    "Blue": 5,
-    "Red": 6,
-    "Black": 7,
-}

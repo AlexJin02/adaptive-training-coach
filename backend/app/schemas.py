@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.enums import (
     AdaptationAction,
@@ -13,8 +13,6 @@ from app.enums import (
     Confidence,
     FatigueDomain,
     GoalType,
-    NoteCategory,
-    NoteInputType,
     PlanStatus,
     ReadinessLabel,
     RunningPhase,
@@ -346,118 +344,6 @@ class RunningVolumeOut(APIModel):
     rolling_28d_weekly_average_km: float
 
 
-class RunningEstimateCreate(APIModel):
-    estimated_10k_seconds: float | None = Field(None, gt=0)
-    confidence: Confidence
-    source_event: str | None = None
-    source_date: date | None = None
-    formula: str | None = None
-    evidence: str = ""
-
-
-class RunningEstimateOut(RunningEstimateCreate):
-    id: int
-    created_at: datetime
-    updated_at: datetime
-
-
-class ThresholdEstimateCreate(APIModel):
-    estimate_type: str
-    pace_low_seconds_per_km: float | None = Field(None, gt=0)
-    pace_high_seconds_per_km: float | None = Field(None, gt=0)
-    hr_low: int | None = Field(None, gt=0)
-    hr_high: int | None = Field(None, gt=0)
-    confidence: Confidence
-    source: str
-    measured_at: date
-
-
-class ThresholdEstimateOut(ThresholdEstimateCreate):
-    id: int
-    created_at: datetime
-    updated_at: datetime
-
-
-class RunningStateOut(APIModel):
-    phase: RunningPhase
-    volume: RunningVolumeOut
-    estimated_10k: RunningEstimateOut | None
-    lt1: ThresholdEstimateOut | None
-    lt2: ThresholdEstimateOut | None
-
-
-class TB2BenchmarkCreate(APIModel):
-    benchmark_date: date
-    board: str = "TB2"
-    angle_degrees: int = Field(ge=0, le=90)
-    verified_grade: str
-    estimated_grade: str | None = None
-    grade_scale: str = "Fontainebleau"
-    notes: str = ""
-
-
-class TB2BenchmarkOut(TB2BenchmarkCreate):
-    id: int
-    athlete_id: int
-    created_at: datetime
-    updated_at: datetime
-
-
-class GymColourUpdate(APIModel):
-    sent_count: int = Field(ge=0)
-    available_problem_count: int | None = Field(None, ge=0)
-
-
-class GymColourOut(GymColourUpdate):
-    id: int
-    colour: str
-    ordinal: int
-    completion_rate: float | None = None
-
-
-class GymSetCreate(APIModel):
-    gym: str
-    start_date: date
-    notes: str = ""
-    available_counts: dict[str, int] = Field(default_factory=dict)
-
-
-class GymSetOut(APIModel):
-    id: int
-    athlete_id: int
-    gym: str
-    start_date: date
-    end_date: date | None
-    notes: str
-    is_active: bool
-    is_demo: bool
-    colours: list[GymColourOut]
-    created_at: datetime
-    updated_at: datetime
-
-
-class RouteBenchmarkCreate(APIModel):
-    benchmark_date: date
-    top_rope_verified_grade: str | None = None
-    lead_verified_grade: str | None = None
-    target_grade: str | None = None
-    notes: str = ""
-
-
-class RouteBenchmarkOut(RouteBenchmarkCreate):
-    id: int
-    athlete_id: int
-    created_at: datetime
-    updated_at: datetime
-
-
-class ClimbingStateOut(APIModel):
-    phase: ClimbingPhase
-    latest_tb2: TB2BenchmarkOut | None
-    active_gym_set: GymSetOut | None
-    latest_route: RouteBenchmarkOut | None
-
-
 class AdaptationProposalOut(APIModel):
     id: int
     affected_session_id: int | None
@@ -485,17 +371,6 @@ class CalendarDayOut(APIModel):
     completed: list[CompletedSessionOut]
 
 
-class ProgressOut(APIModel):
-    from_date: date
-    to_date: date
-    monthly_mileage: list[dict[str, Any]]
-    rolling_volume: list[dict[str, Any]]
-    estimated_10k: list[RunningEstimateOut]
-    lt2: list[ThresholdEstimateOut]
-    tb2_benchmarks: list[TB2BenchmarkOut]
-    gym_sets: list[GymSetOut]
-
-
 class WeeklyReviewOut(APIModel):
     id: int
     week_start: date
@@ -511,74 +386,6 @@ class WeeklyReviewOut(APIModel):
     source: str
     created_at: datetime
     updated_at: datetime
-
-
-class TrainingNoteCreate(APIModel):
-    primary_category: NoteCategory
-    title: str
-    raw_input: str
-    cleaned_note: str | None = None
-    summary: str = ""
-    key_takeaways: list[str] = Field(default_factory=list)
-    actionable_ideas: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    source_title: str | None = None
-    source_creator: str | None = None
-    source_url: HttpUrl | None = None
-    input_type: NoteInputType = NoteInputType.TEXT
-    classification_confidence: Confidence = Confidence.HIGH
-    use_for_coaching: bool = False
-    favorite: bool = False
-
-
-class TrainingNoteUpdate(APIModel):
-    primary_category: NoteCategory | None = None
-    title: str | None = None
-    cleaned_note: str | None = None
-    summary: str | None = None
-    key_takeaways: list[str] | None = None
-    actionable_ideas: list[str] | None = None
-    tags: list[str] | None = None
-    use_for_coaching: bool | None = None
-    favorite: bool | None = None
-
-
-class TrainingNoteOut(APIModel):
-    id: int
-    primary_category: NoteCategory
-    title: str
-    raw_input: str
-    cleaned_note: str
-    summary: str
-    key_takeaways: list[str]
-    actionable_ideas: list[str]
-    tags: list[str]
-    source_title: str | None
-    source_creator: str | None
-    source_url: str | None
-    input_type: NoteInputType
-    classification_confidence: Confidence
-    use_for_coaching: bool
-    favorite: bool
-    is_demo: bool
-    created_at: datetime
-    updated_at: datetime
-
-
-class NoteProcessingRequest(APIModel):
-    text: str = Field(min_length=1)
-
-
-class NoteProcessingPreview(APIModel):
-    primary_category: NoteCategory
-    suggested_title: str
-    cleaned_note: str
-    short_summary: str
-    key_takeaways: list[str]
-    actionable_ideas: list[str]
-    tags: list[str]
-    classification_confidence: Confidence
-    source: str
 
 
 class ExtractedField(APIModel):
@@ -613,8 +420,6 @@ class RestoreRequest(APIModel):
 class DemoStatusOut(APIModel):
     installed: bool
     completed_sessions: int
-    notes: int
-    gym_sets: int
 
 
 class SettingsOut(APIModel):

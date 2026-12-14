@@ -188,50 +188,9 @@ The numeric result maps to the primary UI label:
 
 The API returns component values, labels, update time, and a short explanation so the UI can show why. It also exposes the bounded `subjective_delta`, `local_soreness_penalty`, warnings, and a `LOCAL_SORENESS` climbing component. A MODERATE cap caused by finger soreness is therefore auditable instead of appearing as an unexplained label. Persisted snapshot rows retain the subjective delta, warnings/components, and V1 algorithm label; the public readiness response does not currently expose a separate runtime-configuration version.
 
-## Running athlete-state calculations
+## State and factual evidence
 
-Calendar-month mileage sums completed running distance whose athlete-local date is within the named month. Rolling windows use the evaluation instant and completed-session timestamps:
-
-```text
-rolling_28d_weekly_average = distance_last_28_days / 4
-```
-
-Current month, previous month, rolling 7-day, and rolling 28-day values remain separate.
-
-Progress does not render race predictions or an LT2 proxy. The former database-backed estimate
-generators remain removed; legacy/manual estimate rows exist only for data compatibility and are not
-rendered on Progress. Confirmed Strava evidence continues to support factual workout history,
-weekly/monthly volume, and comparable-HR easy-efficiency trends.
-
-Easy-efficiency trends use Easy/Recovery runs within ±3 bpm of the median easy-run heart rate and
-require at least three comparable points. Progress displays the exact comparison band and a table
-with date, average pace, average heart rate, and Strava/Workout Log source. The UI always warns that
-weather, terrain, and workout conditions may differ; it does not yet test those metadata fields
-automatically.
-
-## Climbing state calculations
-
-TB2 progress uses verified grades at the same board and preserves angle in every point. Estimated grades are a separate series. Grade ordinals only sort and position labels; subtraction, averaging, and percentage improvement between ordinals are forbidden.
-
-Home-gym colour ordinals likewise only order categories and identify the hardest colour with `sent_count > 0`. For a valid available count:
-
-```text
-completion_rate = sent_count / available_problem_count
-```
-
-An absent denominator produces no percentage. New sets start all colours at zero and never alter previous sets.
-
-## Weekly-review evidence bounds
-
-Weekly compliance treats `REST`, superseded `MOVED`, and superseded `REPLACED` rows as calendar
-history rather than planned training in the denominator. A linked completion can overwrite the
-current plan status with `COMPLETED`, so the review compares append-only plan revisions to preserve
-a `modified` outcome; status-only skip history does not become a modification.
-
-Historical climbing summaries select only a gym-set lifecycle that covers the review's
-`week_end`; a future/current active set cannot leak into an older review. The optional AI context
-uses four fixed seven-day buckets ending at `week_end`, with running distance/session count,
-climbing time/hard attempts/session count, and sRPE/base-stress load trends.
+Running state retains factual rolling distance and the legacy mileage policy. The Progress estimates and climbing benchmark/gym-set products have been removed; climbing state exposes its phase only. Existing engine rules below are dormant in the normal data-layer workflow. Garmin import does not create stress, fatigue, readiness or adaptation records. Future Layer 2–5 work must define how these observations may be used before enabling coaching decisions.
 
 ## Mileage progression
 

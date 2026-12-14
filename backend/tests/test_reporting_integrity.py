@@ -237,7 +237,7 @@ def test_adaptation_edits_reject_unknown_and_negative_fields(
     assert valid.status_code == 200
 
 
-def test_weekly_review_uses_plan_history_and_historical_climbing_state(
+def test_weekly_review_uses_plan_history_and_completed_climbing(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     week_start = date(2025, 1, 6)
@@ -330,23 +330,6 @@ def test_weekly_review_uses_plan_history_and_historical_climbing_state(
         },
     )
 
-    core.create_gym_set(
-        db,
-        {
-            "gym": "History Gym",
-            "start_date": date(2025, 1, 1),
-            "progress": [{"colour": "Yellow", "sent_count": 2}],
-        },
-    )
-    core.create_gym_set(
-        db,
-        {
-            "gym": "History Gym",
-            "start_date": date(2025, 2, 1),
-            "progress": [{"colour": "Black", "sent_count": 5}],
-        },
-    )
-
     captured: dict[str, object] = {}
 
     class EnabledSettings:
@@ -376,8 +359,7 @@ def test_weekly_review_uses_plan_history_and_historical_climbing_state(
         "skipped": 1,
         "extra": 1,
     }
-    assert any("Yellow" in line for line in review.climbing)
-    assert all("Black" not in line for line in review.climbing)
+    assert any("90" in line for line in review.climbing)
 
     trends = captured["recent_four_week_trends"]
     assert isinstance(trends, dict)

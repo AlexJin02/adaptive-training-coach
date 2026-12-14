@@ -1,125 +1,51 @@
 # Architecture
 
-## System shape
-
-Adaptive Training Coach is a single-athlete, local-first web application. One local FastAPI process owns data and calculations; one React client presents that state. SQLite is the default durable store, and external AI is optional.
+Adaptive Training Coach is a local, single-athlete FastAPI + React application. SQLAlchemy/SQLite owns durable data; Alembic owns schema changes. The current active workflow is factual logging and external-plan review. Legacy coaching calculations remain isolated and are not triggered by Garmin sync or ordinary workout saves.
 
 ```mermaid
 flowchart LR
-    Athlete["Athlete"] --> UI["React + TypeScript client"]
-    UI --> API["FastAPI typed HTTP API"]
-    API --> Services["Application services"]
-    Services --> Engine["Deterministic training engine"]
-    Services --> DB["SQLAlchemy + SQLite"]
-    Services -. optional .-> AI["Dedicated AI adapters"]
-    AI -. provider request .-> OpenAI["Configured OpenAI models"]
+    G[Garmin Personal MCP] --> C[Backend MCP client]
+    C --> I[Garmin ingestion service]
+    I --> P[Versioned source payloads]
+    I --> N[Activities and daily metrics]
+    N --> W[Completed workout evidence]
+    U[Mobile and desktop React] --> A[Typed FastAPI routes]
+    A --> S[Application services]
+    S --> I
+    S --> W
+    W --> R[Daily ChatGPT handoff]
+    N --> R
+    S --> H[Plan previews and history]
+    S -. optional extraction .-> AI[Backend AI adapters]
 ```
 
-The system remains useful when the dotted AI path is unavailable.
+## Boundaries
 
-## Repository layout
+- `app/api.py`: validation, HTTP status and service dispatch; no direct database operations.
+- `app/services/garmin_mcp.py`: backend-only stdio MCP lifecycle, read-tool allowlist, per-call timeout and sanitized errors. Authentication stays with the existing Garmin MCP installation.
+- `app/services/garmin_normalization.py`: pure provider-to-storage conversions with explicit units and null handling.
+- `app/services/garmin.py`: bounded date-range fetch, pagination, detail cache, source snapshots, reconciliation, durable sync audit and manual review.
+- `app/models.py`: provider data, factual training, plan and legacy-history models.
+- `app/services/handoff.py`: deterministic daily Markdown handoff (`GET /handoff/daily`) — runs, laps, FIT halves and strides, 7-day history, 4-week volume, recovery, climbing, athlete input and data-quality notes.
+- `app/services/today.py`: Today read model (completed sessions and last night's Garmin recovery).
+- `app/ai/`: optional screenshot/text/audio adapters and legacy typed proposal contracts. No provider calls or credentials in React.
+- `app/training_engine/`: isolated legacy deterministic heuristics; no network, database or React calculations.
+- `frontend/src/api/`: typed client; `pages/`: factual views and explicit confirmation flows.
 
-```text
-.
-├── backend/
-│   ├── alembic/                 schema migrations
-│   ├── app/
-│   │   ├── api.py               route definitions and dependencies
-│   │   ├── schemas.py           Pydantic request/response contracts
-│   │   ├── services/            application use cases and transactions
-│   │   ├── training_engine/     pure deterministic calculations and rules
-│   │   ├── ai/                  prompts, typed AI contracts, provider adapters
-│   │   ├── models.py            relational ORM models
-│   │   └── db.py                engine and session setup
-│   ├── data/                    ignored local database/media/export directory
-│   └── tests/
-├── frontend/
-│   └── src/
-│       ├── api/                 typed backend client
-│       ├── components/          reusable presentation components
-│       ├── pages/               nine product pages
-│       ├── api/hooks.ts         UI data-loading hook
-│       └── types.ts             frontend domain views
-├── docs/                        durable contracts
-├── Makefile
-└── .env.example
-```
+## Sync transaction
 
-## Backend boundaries
+Create and commit a RUNNING audit record, fetch remote data outside a database write transaction, then merge normalized evidence and source revisions. Each activity uses a savepoint so malformed records can be skipped without partial writes. Commit the completed audit and evidence together. On an unexpected failure, roll back evidence writes and persist a FAILED audit. Independent unavailable wellness sections produce PARTIAL results while preserving prior observations.
 
-### API layer
+The process uses a local thread lock; this deployment assumes a single backend process. Database uniqueness also prevents duplicate activity IDs, payload revisions and two Garmin activities linking the same workout. This is not a distributed scheduler or a multi-athlete service.
 
-Routes parse Pydantic inputs and serialize JSON results. Most orchestration and all training calculations live in services or the training engine. The current `app/api.py` also contains a few small direct ORM reads/writes for goals, benchmarks, settings, and list endpoints; moving those remaining operations behind services is a contributor boundary, not a claim about this revision. Prompt/provider code remains in `app/ai/`.
+## Source and athlete evidence
 
-### Service layer
+Garmin metres and seconds remain on native source rows; Workout Log receives km and timer minutes. RPE/type/feedback are athlete observations and survive sync. Ambiguous matching waits for a user choice. A plan is completed only by explicit athlete linkage, with a revision, not by source ingestion.
 
-Services own the single-user use cases, history preservation, idempotency decisions, and orchestration. A completed-workout request currently runs the following ordered post-save pipeline:
+The source snapshot can contain aggregates not exposed as UI metrics. Per-lap data comes from the original activity file: sync calls the MCP `garmin_download_activity` tool, which saves the ZIP/.fit under `backend/data/garmin_fit/` (`GARMIN_MCP_DOWNLOAD_DIR`), and `app/services/garmin_fit.py` parses its lap messages (time, distance, pace, HR, power, cadence, GCT, stride, vertical oscillation/ratio). Garmin does not write per-lap GAP to the file, so lap GAP is an estimate from FIT altitude records (Minetti 2002) and is labelled as such; activity-level GAP is Garmin's own value. Files are kept as source evidence and each parsed lap set is snapshotted as a `fit_laps` provider payload. Historical previously recorded laps remain labelled accordingly.
 
-```mermaid
-sequenceDiagram
-    participant UI as Client
-    participant S as Workout service
-    participant E as Training engine
-    participant DB as SQLite
-    participant A as Adaptation service
-    UI->>S: Confirm completed workout
-    S->>DB: Commit completed session and domain stress
-    S->>E: Calculate load and chronological fatigue
-    E-->>S: Load, domain fatigue, readiness
-    S->>DB: Persist estimate and snapshot rows
-    S->>A: Compare planned vs actual and next 7 days
-    A-->>S: Constrained proposal or KEEP
-    S->>DB: Preserve proposal and original plan
-    S-->>UI: Updated state and visible proposal
-```
+## Removed and deferred capabilities
 
-These steps use multiple service commits rather than one database transaction. This deliberately keeps a valid workout when optional AI fails, but an unexpected deterministic post-save error can leave the workout saved before all derived rows are written; retry/idempotency is therefore important. The workflow never erases the original planned session. AI analysis may enrich a deterministic-safe proposal, but provider failure cannot roll back a valid workout save.
+Training Notes and Progress pages, their service/API/AI-processing code and dedicated tables are removed. Historical migrations and portable-backup compatibility recognize those retired tables. Running/climbing sessions, plan revisions and athlete reference goals remain.
 
-### Deterministic training engine
-
-The engine accepts typed domain values and returns typed results without HTTP, database, filesystem, or network access. Fatigue callers can pass an explicit evaluation time; service reads otherwise evaluate at the current UTC time. Stress settings, half-lives, and readiness thresholds can be overridden through the stored engine setting, while demand profiles and adaptation thresholds remain versioned code constants in V1. This makes fixed-clock scenario tests reproducible.
-
-Pure modules are separated into session load, fatigue decay, readiness, mileage progression, adaptation, and configuration. Running/climbing state queries live in the service layer. The formulas and precedence rules live in [docs/training-engine.md](docs/training-engine.md).
-
-### Persistence
-
-Relational tables preserve common sessions and sport-specific detail. JSON stores flexible nested structures including splits/intervals, soreness areas, style tags, note lists, snapshots, and provider payloads. All tables have primary keys (or an owning-session key); timestamps are present on user-facing top-level records but not every detail/snapshot table. History-bearing plans use revision/event rows, gym sets use validity dates, and benchmark/estimate updates append rows.
-
-`make dev` applies Alembic before startup, and Alembic is the portable schema-evolution mechanism. The FastAPI lifespan also calls SQLAlchemy `create_all()` as a fresh-checkout convenience; it can create missing tables but is not a substitute for an upgrade migration. Development data lives at `backend/data/training_coach.db`; tests and migration verification use temporary databases.
-
-## Frontend boundaries
-
-The client has the nine specified top-level destinations: Today / Coach, Calendar, Athlete State, Load & Readiness, Progress, Workout Log, Training Notes, Weekly Review, and Settings. Athlete State and readiness show separate Running and Climbing sections rather than a third strength section.
-
-React components primarily display backend-derived values and collect edits. The client performs display-only arithmetic such as the sRPE preview, completion percentages, chart scaling, and warning presentation; authoritative load, fatigue, readiness, race estimation, progression, and adaptation values come from the backend. A typed API layer centralizes base URL handling, request/response types, and error normalization.
-
-Planned and completed training remain visually distinct. Any plan change is shown as a diff; AI-extracted data is shown as an editable preview. The UI supports desktop-first dense analysis and a usable mobile logging path.
-
-## AI boundary
-
-AI functions are separate adapters with dedicated instructions: workout image extraction, workout text extraction, note transcription, note processing, completed-session analysis, plan proposal, and weekly review. Structured Pydantic outputs constrain coaching actions and narrative shapes. Upload endpoints currently use FastAPI's standard validation plus an empty-file check; MIME allow-lists, size limits, stable error codes, preview IDs, and provider trace versions remain acceptance work documented in [docs/ai-contracts.md](docs/ai-contracts.md).
-
-Only minimal context windows are sent. Adaptation receives recent 7–14 day evidence and the next 7 days; weekly review receives the current week and four-week trends. Athlete-approved coaching principles may be included; arbitrary notes may not.
-
-Every extraction and note workflow is preview-first. Every adaptation is proposal-first. Raw screenshot/audio retention defaults off. See [docs/ai-contracts.md](docs/ai-contracts.md).
-
-## Local-first security and privacy
-
-- Secrets are loaded from backend environment configuration and never returned by settings APIs.
-- The SQLite database, uploaded media, backups, and exports are ignored by Git.
-- Audio is sent only to the configured transcription provider; images only to the configured vision provider.
-- Raw media is not written to disk unless retention is enabled. File requests create a `media_imports` audit row; retained local paths are scrubbed from JSON backups.
-- Backup JSON excludes provider secrets and temporary raw media.
-- CORS defaults to the local Vite origins.
-
-## Failure behaviour
-
-Provider unavailable or missing key returns HTTP 503 with FastAPI's `detail` field while deterministic functions continue. Request-model validation uses FastAPI's normal 422 response; upload endpoints also reject empty files with 422. A failed media call can retain an audit row, and the completed-workout pipeline uses multiple commits as described above. Missing HR or RPE remains missing; the system does not synthesize it. GitHub operations are outside application runtime and must be independently verified.
-
-## Verification strategy
-
-- Pure unit tests cover formulas, half-life decay, bounds, thresholds, progression gates, and interference rules.
-- Service/API tests use temporary SQLite databases for snapshot idempotency, estimates, phase/plan history, note safety, backup replacement, demo cleanup, and representative endpoint contracts.
-- AI tests monkeypatch the provider seam and verify workout extraction shape plus distinct typed session/adaptation/review outputs; they do not yet exercise the full provider-error matrix.
-- Frontend tests cover application rendering, charts, manual fallback, extraction confirmation, and proposal controls.
-- `make test` also runs strict TypeScript checking, lint, production build, and a fresh migration upgrade.
+Garmin storage is Layer 1. Analytics, policy decisions, adaptive scheduling and coaching explanations are separate later layers. See [data-layer.md](docs/data-layer.md) and [data-model.md](docs/data-model.md).

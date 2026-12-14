@@ -52,7 +52,7 @@ def test_workout_extraction_contract_preserves_rpe_and_structured_fields(monkeyp
     assert {"title", "board_name", "angle", "max_hr", "splits", "intervals"}.issubset(
         captured["schema"]["properties"]
     )
-    assert captured["reasoning_effort"] == "minimal"
+    assert captured["reasoning_effort"] == "low"
 
 
 def test_responses_json_sends_requested_reasoning_effort(monkeypatch) -> None:  # noqa: ANN001
@@ -77,12 +77,57 @@ def test_responses_json_sends_requested_reasoning_effort(monkeypatch) -> None:  
         user_content=[{"type": "input_text", "text": "ok"}],
         schema_name="test_value",
         schema={"type": "object"},
-        model="gpt-5-mini",
-        reasoning_effort="minimal",
+        model="gpt-6.1-terra",
+        reasoning_effort="low",
     )
 
     assert result == {"value": "ok"}
-    assert captured["json"]["reasoning"] == {"effort": "minimal"}
+    assert captured["json"]["reasoning"] == {"effort": "low"}
+
+
+def test_responses_model_retirement_exposes_provider_reason(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(
+        functions, "get_settings", lambda: SimpleNamespace(openai_api_key="test-key")
+    )
+
+    def fake_post(*_args, **_kwargs):  # noqa: ANN003, ANN202
+        return httpx.Response(
+            404,
+            json={"error": {"code": "model_not_found", "message": "Configured model was retired."}},
+            request=httpx.Request("POST", "https://api.openai.com/v1/responses"),
+        )
+
+    monkeypatch.setattr(functions.httpx, "post", fake_post)
+    with pytest.raises(AIUnavailableError, match="Configured model was retired"):
+        functions._responses_json(
+            system="Extract facts.", user_content=[], schema_name="test", schema={}, model="retired"
+        )
+
+
+def test_image_extraction_uses_configured_model_and_effort(monkeypatch) -> None:  # noqa: ANN001
+    captured = {}
+    monkeypatch.setattr(
+        functions,
+        "get_settings",
+        lambda: SimpleNamespace(
+            athlete_timezone="Europe/London",
+            openai_vision_model="gpt-6.1-terra",
+            openai_extraction_reasoning_effort="low",
+        ),
+    )
+
+    def fake_call(**kwargs):  # noqa: ANN003, ANN202
+        captured.update(kwargs)
+        return {
+            name: {"value": None, "confidence": "LOW", "source": "not visible"}
+            for name in functions.WORKOUT_FIELDS
+        }
+
+    monkeypatch.setattr(functions, "_responses_json", fake_call)
+    result = functions.extract_workout_from_image(b"synthetic-image", "image/png")
+    assert captured["model"] == "gpt-6.1-terra"
+    assert captured["reasoning_effort"] == "low"
+    assert result.duration_minutes.value is None
 
 
 def test_workout_extraction_normalises_voice_friendly_formats(monkeypatch) -> None:  # noqa: ANN001
@@ -197,7 +242,6 @@ def test_typed_adaptation_contract_rejects_unrestricted_action(monkeypatch) -> N
             "readiness": {"climbing": "LOW"},
             "upcoming_seven_days": [],
             "deterministic_rule_result": {"action": "MOVE"},
-            "approved_coaching_principles": [],
         }
     )
     assert isinstance(output, PlanAdaptationOutput)

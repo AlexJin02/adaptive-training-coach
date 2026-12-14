@@ -29,17 +29,34 @@ class Settings(BaseSettings):
     )
     athlete_timezone: str = "Europe/London"
     openai_api_key: str | None = None
-    openai_model: str = "gpt-5-mini"
-    openai_planner_model: str = "gpt-5-mini"
-    openai_vision_model: str = "gpt-5-mini"
+    openai_model: str = "gpt-6.1-terra"
+    openai_planner_model: str = "gpt-6.1-terra"
+    openai_vision_model: str = "gpt-6.1-terra"
+    openai_extraction_reasoning_effort: str = "low"
     openai_transcribe_model: str = "gpt-4o-mini-transcribe"
-    strava_access_token: str | None = None
-    strava_client_id: str | None = None
-    strava_client_secret: str | None = None
-    strava_refresh_token: str | None = None
     retain_raw_screenshots: bool = False
     retain_raw_audio: bool = False
     load_demo_data: bool = False
+    # Re-read downloaded FIT files in the background after a parser upgrade.
+    fit_reparse_on_startup: bool = True
+    garmin_mcp_command: str = "uvx"
+    garmin_mcp_args: list[str] = Field(default_factory=lambda: ["--offline", "garmin-personal-mcp"])
+    garmin_mcp_timeout_seconds: float = Field(60, gt=0, le=300)
+    garmin_sync_default_days: int = Field(28, ge=1, le=31)
+    garmin_sync_max_days: int = Field(31, ge=1, le=366)
+    garmin_min_request_interval_seconds: float = Field(1, ge=0, le=10)
+    garmin_rate_limit_wait_seconds: float = Field(60, ge=60, le=60)
+    garmin_detail_limit: int = Field(12, ge=0, le=100)
+    garmin_activity_page_size: int = Field(100, ge=1, le=100)
+    garmin_activity_max_pages: int = Field(10, ge=1, le=100)
+    garmin_match_seconds: int = Field(120, ge=0, le=600)
+    garmin_match_distance_fraction: float = Field(0.02, ge=0, le=0.1)
+    # Original activity files (ZIP + .fit) hold Garmin's per-lap data. The MCP server writes
+    # them here and the backend parses laps from them; the files are kept as source evidence.
+    garmin_fit_dir: Path = BACKEND_DIR / "data" / "garmin_fit"
+    garmin_fit_limit: int = Field(12, ge=0, le=100)
+    # Nights per sync for which the full overnight HRV readings are fetched (newest first).
+    garmin_hrv_night_limit: int = Field(7, ge=0, le=31)
     media_dir: Path = BACKEND_DIR / "data" / "media"
 
     @field_validator(
@@ -54,9 +71,9 @@ class Settings(BaseSettings):
         if value:
             return value
         defaults = {
-            "openai_model": "gpt-5-mini",
-            "openai_planner_model": "gpt-5-mini",
-            "openai_vision_model": "gpt-5-mini",
+            "openai_model": "gpt-6.1-terra",
+            "openai_planner_model": "gpt-6.1-terra",
+            "openai_vision_model": "gpt-6.1-terra",
             "openai_transcribe_model": "gpt-4o-mini-transcribe",
         }
         return defaults[info.field_name]
@@ -67,6 +84,7 @@ class Settings(BaseSettings):
             if str(db_path) != ":memory:":
                 db_path.parent.mkdir(parents=True, exist_ok=True)
         self.media_dir.mkdir(parents=True, exist_ok=True)
+        self.garmin_fit_dir.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache

@@ -4,47 +4,104 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CapabilityProvider } from '../app/CapabilityProvider'
 import { localIsoDate } from '../lib/format'
-import { capabilitiesOff } from '../test/fixtures'
+import { capabilitiesOff, emptyRecovery } from '../test/fixtures'
+import type { RecoverySnapshot } from '../types'
 import { TodayPage } from './TodayPage'
 
 afterEach(() => { vi.unstubAllGlobals() })
 
-it('pairs a Calendar plan with a pending Strava activity and opens the existing review', async () => {
+const lap = (index: number, distance: number, seconds: number) => ({ lap: index, start_time_utc: null, timer_seconds: seconds, elapsed_seconds: seconds, cumulative_timer_seconds: seconds * index, distance_m: distance, average_pace_seconds_per_km: seconds / (distance / 1000), grade_adjusted_pace_seconds_per_km: null, average_hr: 150 + index, max_hr: 160 + index, average_power_w: 300, max_power_w: 400, average_cadence_spm: 178, average_ground_contact_time_ms: 240, average_stride_length_m: 1.1, average_vertical_oscillation_cm: 8.1, average_vertical_ratio_percent: 7.5, total_ascent_m: 2, total_descent_m: 1, intensity: 'active', lap_trigger: 'distance', workout_step_index: null })
+
+function recovery(today: string): RecoverySnapshot {
+  return {
+    ...emptyRecovery(today),
+    available: true,
+    sleep: { ...emptyRecovery(today).sleep, total_seconds: 29820, deep_seconds: 5280, light_seconds: 17400, rem_seconds: 7140, awake_seconds: 3120, score: 63, score_qualifier: 'FAIR', start_local: `${today}T23:04`, end_local: `${today}T08:13`, average_hr: 54 },
+    hrv: { last_night_average: 51, last_night_5min_high: 88, weekly_average: 46, baseline_low: 40, baseline_high: 55, status: 'BALANCED' },
+    resting_hr: 49,
+    body_battery: { sleep_charge: 74, max: 93, min: 25 },
+    previous_7_days: { days_with_data: 7, resting_hr_average: 51, sleep_seconds_average: 27000, sleep_score_average: 70, hrv_last_night_average: 47 },
+  }
+}
+
+it('shows today’s Garmin run overview, last night’s recovery and no plan', async () => {
   const today = localIsoDate()
-  const plan = { id: 8, date: today, workout_kind: 'RUNNING', session_type: 'QUALITY', title: 'Threshold 4 × 8', status: 'PLANNED', planned_duration_minutes: 60, planned_distance_km: 11, target_rpe: 7, description: 'Stay controlled.', structured_blocks: [{ phase: 'Main', description: '4 × 8 min @ 4:15–4:20/km · 2 min jog' }] }
-  const imported = { id: 31, provider: 'STRAVA', external_activity_id: '987654', date: today, start_time: '07:15', title: 'Morning Run', suggested_session_type: 'QUALITY', distance_km: 10.8, elapsed_time_seconds: 3222, moving_time_seconds: 3210, average_pace_seconds_per_km: 298, average_hr: 164, max_hr: 181, cadence: 175, needs_review: true, imported_at: `${today}T08:00:00Z`, laps: [], planned_session: plan }
-  const mock = vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input)
-    const body = url.includes('/capabilities') ? { ...capabilitiesOff, transcription: false }
-      : { date: today, sessions: [{ id: 'plan-8', date: today, planned: plan, completed: null, status: 'PLANNED' }], imported_runs: [imported] }
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
-  })
-  vi.stubGlobal('fetch', mock)
+  const review = { id: 31, external_activity_id: '987654', date: today, title: 'Morning Run', distance_km: 10.8, timer_seconds: 3210, elapsed_seconds: 3222, moving_seconds: 3200, metrics: {}, split_summaries: [], workouts: [], completed_session: null, link_status: 'CREATED', candidate_session_ids: [], suggested_plans: [], needs_review: true, detail_synced_at: null }
+  const run = { id: 50, date: today, start_time: '07:15', workout_kind: 'RUNNING', session_type: 'UNCLASSIFIED', title: 'Morning Run', duration_minutes: 53.5, distance_km: 10.8, average_pace_seconds_per_km: 297, average_hr: 164, max_hr: 181, cadence: 178, rpe: null, objective_source: 'GARMIN', garmin_timer_seconds: 3210, garmin_metrics: { grade_adjusted_pace_seconds_per_km: 293, power_w: 310 }, garmin_laps: [lap(1, 1000, 300), lap(2, 1000, 290)], garmin_review: review }
+  const body = { date: today, sessions: [run], unlinked_garmin_runs: [], recovery: recovery(today), garmin: { available: true, last_sync: null } }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes('/capabilities') ? capabilitiesOff : body), { status: 200, headers: { 'Content-Type': 'application/json' } })))
   const user = userEvent.setup()
   render(<MemoryRouter><CapabilityProvider><TodayPage /></CapabilityProvider></MemoryRouter>)
 
-  expect(await screen.findByText('Threshold 4 × 8')).toBeInTheDocument()
-  expect(screen.getByText('4 × 8 min @ 4:15–4:20/km · 2 min jog')).toBeInTheDocument()
-  expect(screen.getByText('NEEDS REVIEW')).toBeInTheDocument()
+  expect(await screen.findByText('Morning Run')).toBeInTheDocument()
+  expect(screen.queryByText(/TODAY'S PLAN/i)).not.toBeInTheDocument()
   expect(screen.getByText('10.80 km')).toBeInTheDocument()
-  expect(screen.getByText('53:42')).toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Complete Review' }))
-  expect(within(screen.getByRole('dialog', { name: 'Post-Run Review' })).getByText(/Matched planned session/)).toBeInTheDocument()
+  expect(screen.getByText('53:30')).toBeInTheDocument()
+  expect(screen.getByText('4:53 /km')).toBeInTheDocument()
+  expect(screen.getByText('2 laps')).toBeInTheDocument()
+  expect(screen.getByText('8h 17m')).toBeInTheDocument()
+  expect(screen.getByText('51 ms')).toBeInTheDocument()
+  expect(screen.getByText('−2 bpm vs 7-day avg')).toBeInTheDocument()
+  expect(screen.getByText('+74')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Sync Garmin' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Add run type / RPE' }))
+  const dialog = screen.getByRole('dialog', { name: 'Post-Run Review' })
+  expect(within(dialog).queryByLabelText(/Calendar plan/)).not.toBeInTheDocument()
 })
 
-it('shows multiple completed sessions, an unplanned label, comparison and subjective evidence', async () => {
+it('syncs recent Garmin days from Today and reports the result', async () => {
   const today = localIsoDate()
-  const plan = { id: 8, date: today, workout_kind: 'RUNNING', session_type: 'QUALITY', title: '5 × 1 km', status: 'COMPLETED', planned_distance_km: 10, target_rpe: 8, structured_blocks: [{ phase: 'Main', raw_text: '5 × 1 km @ 3:55–4:00/km' }] }
-  const completed = { id: 50, planned_session_id: 8, date: today, workout_kind: 'RUNNING', session_type: 'QUALITY', title: '5 × 1 km', duration_minutes: 54, distance_km: 10.8, average_pace_seconds_per_km: 298, average_hr: 164, max_hr: 181, rpe: 7, splits: [{ distance_km: 1, elapsed_time_seconds: 239 }], subjective_feedback_text: '后两组腿开始变沉，但整体仍然能够控制。' }
-  const climbing = { id: 51, planned_session_id: null, date: today, workout_kind: 'CLIMBING', session_type: 'BOARD', title: 'TB2 Hard Session', duration_minutes: 105, rpe: 8, board_name: 'Tension Board 2', angle: 40, climbing_attempts: [{ grade: '7A', attempts: 7, sends: 0 }] }
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ date: today, sessions: [{ id: 'plan-8', date: today, planned: plan, completed, status: 'COMPLETED' }, { id: 'completed-51', date: today, planned: null, completed: climbing, status: 'COMPLETED' }], imported_runs: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+  const calls: string[] = []
+  const empty = { date: today, sessions: [], unlinked_garmin_runs: [], recovery: emptyRecovery(today), garmin: { available: true, last_sync: null } }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    calls.push(`${init?.method ?? 'GET'} ${url} ${String(init?.body ?? '')}`)
+    const body = url.includes('/integrations/garmin/sync') ? { id: 1, status: 'SUCCESS', start_date: today, end_date: today, started_at: '', completed_at: null, counts: { activities: 1, laps: 1, days: 3 }, errors: [] } : empty
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }))
+  const user = userEvent.setup()
   render(<MemoryRouter><TodayPage /></MemoryRouter>)
+  expect(await screen.findByText('No run yet today.')).toBeInTheDocument()
+  expect(screen.getByText(/No Garmin sleep or recovery data/)).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Sync Garmin' }))
+  expect(await screen.findByText(/1 run checked, 1 lap file read, 3 days of recovery data/)).toBeInTheDocument()
+  expect(calls.some((call) => call.startsWith('POST') && call.includes('/integrations/garmin/sync') && call.includes(`"end":"${today}"`))).toBe(true)
+})
 
-  expect(await screen.findByText('Session 1')).toBeInTheDocument()
-  expect(screen.getByText('Session 2')).toBeInTheDocument()
-  expect(screen.getByText('Planned vs actual')).toBeInTheDocument()
-  expect(screen.getByText('3:59')).toBeInTheDocument()
-  expect(screen.getByText('后两组腿开始变沉，但整体仍然能够控制。')).toBeInTheDocument()
-  expect(screen.getByText('UNPLANNED SESSION')).toBeInTheDocument()
-  expect(screen.getByText('7A · 7 attempts · 0 sends')).toBeInTheDocument()
+it('exports the day as fixed-format Markdown and copies it', async () => {
+  const today = localIsoDate()
+  const markdown = '# GARMIN_TRAINING_HANDOFF_V2\n\n- REPORT_MODE: DAY'
+  const empty = { date: today, sessions: [], unlinked_garmin_runs: [], recovery: emptyRecovery(today), garmin: { available: true, last_sync: null } }
+  const requested: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    requested.push(url)
+    if (url.includes('/handoff/daily')) return new Response(markdown, { status: 200, headers: { 'Content-Type': 'text/plain' } })
+    return new Response(JSON.stringify(empty), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }))
+  const user = userEvent.setup()
+  render(<MemoryRouter><TodayPage /></MemoryRouter>)
+  await user.click(await screen.findByRole('button', { name: 'Export for ChatGPT' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Export for ChatGPT' }))
+  expect(await dialog.findByLabelText('Export preview')).toHaveValue(markdown)
+  expect(requested.some((url) => url.includes(`/handoff/daily?date=${today}`))).toBe(true)
+  await user.click(dialog.getByRole('button', { name: 'Copy' }))
+  expect(await navigator.clipboard.readText()).toBe(markdown)
+  expect(await dialog.findByRole('button', { name: 'Copied ✓' })).toBeInTheDocument()
+})
+
+it('opens last night’s sleep detail from the recovery card', async () => {
+  const today = localIsoDate()
+  const snapshot = recovery(today)
+  const night = { ...snapshot, score_components: [{ key: 'remPercentage', label: 'REM', qualifier: 'EXCELLENT', value: 24, optimal_start: 21, optimal_end: 31 }], sleep_need: { baseline_minutes: 480, actual_minutes: 540, feedback: 'HIGHLY_INCREASED', training_feedback: 'HIGH_ACWR_AND_CHRONIC', hrv_adjustment: 'NO_CHANGE', sleep_history_adjustment: 'INCREASING' }, nap_seconds: 0, insight: null, personalized_insight: null, breathing_disruption: 'NONE', hrv_feedback: null, hrv_readings: [{ time_local: `${today}T01:00:00`, hrv: 48 }, { time_local: `${today}T03:00:00`, hrv: 55 }], previous_nights: [] }
+  const body = { date: today, sessions: [], unlinked_garmin_runs: [], recovery: snapshot, garmin: { available: true, last_sync: null } }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes('/recovery/night') ? night : body), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+  const user = userEvent.setup()
+  render(<MemoryRouter><TodayPage /></MemoryRouter>)
+  await user.click(await screen.findByRole('button', { name: 'Sleep & recovery details' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Sleep & recovery' }))
+  expect(await dialog.findByText('Sleep score breakdown')).toBeInTheDocument()
+  expect(dialog.getByText('21–31%')).toBeInTheDocument()
+  expect(dialog.getByText('9h 00m (baseline 8h 00m)')).toBeInTheDocument()
+  expect(dialog.getByRole('img', { name: 'Overnight HRV readings' })).toBeInTheDocument()
 })

@@ -35,13 +35,13 @@ def test_delete_completed_session_permanently_removes_factual_evidence(
     )
     assert saved.status_code == 201
     session_id = saved.json()["id"]
-    assert client.get("/api/v1/athlete-state/running").json()["estimated_10k"]["value"] is None
+    assert "estimated_10k" not in client.get("/api/v1/athlete-state/running").json()
 
     deleted = client.delete(f"/api/v1/completed-sessions/{session_id}")
     assert deleted.status_code == 200
     assert deleted.json() == {"deleted": True, "id": session_id}
     assert client.get("/api/v1/completed-sessions").json()["total"] == 0
-    assert client.get("/api/v1/athlete-state/running").json()["estimated_10k"]["value"] is None
+    assert "estimated_10k" not in client.get("/api/v1/athlete-state/running").json()
     plans = client.get("/api/v1/planned-sessions").json()["items"]
     assert plans[0]["status"] == "PLANNED"
     assert client.delete(f"/api/v1/completed-sessions/{session_id}").status_code == 404

@@ -6,8 +6,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app import models
-from app.enums import Confidence, NoteCategory, NoteInputType
-from app.services import core, notes
+from app.services import core
 
 
 def seed_demo(db: Session, today: date | None = None) -> int:
@@ -96,33 +95,6 @@ def seed_demo(db: Session, today: date | None = None) -> int:
         },
     )
     created += 1
-    gym = core.create_gym_set(
-        db,
-        {
-            "gym": "Demo Climbing Centre",
-            "start_date": day - timedelta(days=30),
-            "notes": "DEMO DATA",
-            "progress": [
-                {"colour": "Yellow", "sent_count": 8, "available_problem_count": 8},
-                {"colour": "Green", "sent_count": 7, "available_problem_count": 8},
-                {"colour": "Purple", "sent_count": 5, "available_problem_count": 7},
-                {"colour": "Grey", "sent_count": 3, "available_problem_count": 8},
-                {"colour": "Blue", "sent_count": 1, "available_problem_count": 6},
-            ],
-            "is_demo": True,
-        },
-    )
-    created += 1 if gym else 0
-    benchmark = models.TB2Benchmark(
-        athlete_id=1,
-        benchmark_date=day - timedelta(days=20),
-        angle_degrees=40,
-        verified_grade="6C",
-        estimated_grade="6C+",
-        notes="DEMO DATA",
-        is_demo=True,
-    )
-    db.add(benchmark)
     core.create_recovery_checkin(
         db,
         {
@@ -136,24 +108,8 @@ def seed_demo(db: Session, today: date | None = None) -> int:
             "is_demo": True,
         },
     )
-    notes.create_note(
-        db,
-        {
-            "primary_category": NoteCategory.RUNNING,
-            "title": "Controlled threshold work (DEMO)",
-            "raw_input": "Keep threshold work around RPE 7 to preserve repeatability.",
-            "cleaned_note": "Keep threshold work controlled enough to preserve repeatability.",
-            "summary": "Controlled threshold work supports repeatability.",
-            "key_takeaways": ["Avoid racing every threshold session"],
-            "tags": ["threshold", "RPE"],
-            "input_type": NoteInputType.TEXT,
-            "classification_confidence": Confidence.HIGH,
-            "use_for_coaching": False,
-            "is_demo": True,
-        },
-    )
     db.commit()
-    return created + 3
+    return created + 1
 
 
 def remove_demo(db: Session) -> int:
@@ -171,12 +127,7 @@ def remove_demo(db: Session) -> int:
     counts.append(adaptation_result.rowcount or 0)
     # Child rows cascade from completed sessions, plans and gym sets.
     for model in (
-        models.RunningFitnessEstimate,
-        models.ThresholdEstimate,
-        models.TrainingNote,
         models.RecoveryCheckin,
-        models.TB2Benchmark,
-        models.GymSet,
         models.CompletedSession,
         models.PlannedSession,
     ):

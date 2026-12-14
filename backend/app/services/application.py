@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models
-from app.enums import AdaptationDecision, NoteCategory, PlanStatus
+from app.enums import AdaptationDecision, PlanStatus
 from app.services import core
 
 
@@ -89,22 +89,6 @@ def record_recovery_checkin(db: Session, values: dict[str, Any]) -> models.Recov
     return core.create_recovery_checkin(db, values)
 
 
-def create_running_estimate(db: Session, values: dict[str, Any]) -> models.RunningFitnessEstimate:
-    item = models.RunningFitnessEstimate(athlete_id=1, **values)
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item
-
-
-def create_threshold_estimate(db: Session, values: dict[str, Any]) -> models.ThresholdEstimate:
-    item = models.ThresholdEstimate(athlete_id=1, **values)
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item
-
-
 def today_context(
     db: Session,
 ) -> tuple[
@@ -161,60 +145,6 @@ def decide_adaptation(
         raise LookupError("Adaptation not found")
     item = core.decide_adaptation(db, item, decision, proposed_plan)
     return _adaptations_with_titles(db, [item])[0]
-
-
-def list_tb2_benchmarks(db: Session) -> list[models.TB2Benchmark]:
-    return list(
-        db.scalars(select(models.TB2Benchmark).order_by(models.TB2Benchmark.benchmark_date))
-    )
-
-
-def create_tb2_benchmark(db: Session, values: dict[str, Any]) -> models.TB2Benchmark:
-    item = models.TB2Benchmark(
-        athlete_id=1,
-        benchmark_date=values["date"],
-        board=values["board"],
-        angle_degrees=values["angle"],
-        verified_grade=values["verified_grade"],
-        estimated_grade=values.get("estimated_grade"),
-        notes=values.get("notes") or "",
-    )
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item
-
-
-def create_route_benchmark(db: Session, values: dict[str, Any]) -> models.RouteBenchmark:
-    item = models.RouteBenchmark(
-        athlete_id=1,
-        benchmark_date=values.get("last_updated") or date.today(),
-        top_rope_verified_grade=values.get("top_rope_verified_grade"),
-        lead_verified_grade=values.get("lead_verified_grade"),
-        target_grade=values.get("target_grade"),
-        notes=values.get("notes") or "",
-    )
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item
-
-
-def create_coaching_principle(
-    db: Session, principle: str, source_note_id: int | None
-) -> models.CoachingPrinciple:
-    source_note = source_note_id and db.get(models.TrainingNote, source_note_id)
-    item = models.CoachingPrinciple(
-        source_note_id=source_note_id,
-        category=source_note.primary_category if source_note else NoteCategory.RUNNING,
-        principle=principle,
-        athlete_approved=True,
-        is_active=True,
-    )
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item
 
 
 def list_weekly_reviews(db: Session) -> list[models.WeeklyReview]:

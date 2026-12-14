@@ -13,26 +13,41 @@ from sqlalchemy.orm import Session
 
 from app.db import Base
 
-SCHEMA_VERSION = "1.3"
-LEGACY_SCHEMA_VERSIONS = {"1.0", "1.1", "1.2"}
+SCHEMA_VERSION = "1.4"
+LEGACY_SCHEMA_VERSIONS = {"1.0", "1.1", "1.2", "1.3"}
+RETIRED_TABLES = {
+    "training_notes",
+    "coaching_principles",
+    "tb2_benchmarks",
+    "gym_sets",
+    "gym_set_colour_progress",
+    "route_benchmarks",
+    "running_fitness_estimates",
+    "threshold_estimates",
+}
+GARMIN_TABLES = {
+    "garmin_activities",
+    "garmin_daily_metrics",
+    "garmin_sync_runs",
+    "provider_payloads",
+}
 EXPORTABLE_TABLES = {
     "completed_sessions",
     "planned_sessions",
     "running_session_details",
     "climbing_session_details",
     "recovery_checkins",
-    "tb2_benchmarks",
-    "gym_sets",
-    "gym_set_colour_progress",
-    "training_notes",
+    "garmin_activities",
+    "garmin_daily_metrics",
+    "garmin_sync_runs",
     "weekly_reviews",
     "adaptation_events",
 }
 CSV_ALIASES = {
     "workouts": "completed_sessions",
     "recovery": "recovery_checkins",
-    "benchmarks": "tb2_benchmarks",
-    "notes": "training_notes",
+    "garmin": "garmin_activities",
+    "wellness": "garmin_daily_metrics",
 }
 
 
@@ -98,7 +113,7 @@ def restore_backup(db: Session, payload: dict[str, Any]) -> int:
                 if isinstance(row, dict):
                     row.setdefault("best_efforts", [])
                     row.setdefault("detail_synced_at", None)
-    if schema_version in LEGACY_SCHEMA_VERSIONS:
+    if schema_version in {"1.0", "1.1", "1.2"}:
         imported_rows = data.get("imported_running_activities", [])
         linked_running: dict[int, tuple[float | None, list[Any]]] = {}
         if isinstance(imported_rows, list):
@@ -125,6 +140,10 @@ def restore_backup(db: Session, payload: dict[str, Any]) -> int:
                 if not isinstance(row, dict) or row.get("session_id") not in linked_running:
                     continue
                 row["cadence"], row["splits"] = linked_running[row["session_id"]]
+    if schema_version in LEGACY_SCHEMA_VERSIONS:
+        data = {key: value for key, value in data.items() if key not in RETIRED_TABLES}
+        for name in GARMIN_TABLES:
+            data.setdefault(name, [])
     required_tables = {table.name for table in Base.metadata.sorted_tables}
     missing_tables = sorted(required_tables - set(data))
     if missing_tables:

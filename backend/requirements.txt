@@ -2,7 +2,9 @@
 # pyproject.toml remains the source of truth; refresh pins only after the full test suite.
 alembic>=1.14,<2
 fastapi>=0.115,<1
+fitdecode>=0.10,<1
 httpx>=0.28,<1
+mcp>=2.3,<3
 pydantic>=2.10,<3
 pydantic-settings>=2.7,<3
 python-multipart>=0.0.20,<1
